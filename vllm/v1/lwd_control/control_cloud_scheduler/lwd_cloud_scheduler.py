@@ -149,6 +149,15 @@ class LwdCloudScheduler(LwdBaseScheduler):
         cap only loosens, and ``lwd_window_cap`` still clamps every window
         request to its arrived rows, so the padding is counted whenever it
         may apply.
+
+        The eligibility guard must use the step number native is about to
+        execute, not the last one: this mirror runs before native's
+        ``schedule()`` increments ``current_step``, while native's running
+        loop checks after. With the V2 runner's decode stagger
+        (``next_decode_eligible_step = step + pp_size`` after every decode
+        step, pp_size == 1), comparing against the stale step excluded
+        every active decode request every step -- a deficit of 2 rows per
+        decode request that came straight off the prefill windows.
         """
         decode_exact = 0
         for request_id in decode_ids:
@@ -160,7 +169,7 @@ class LwdCloudScheduler(LwdBaseScheduler):
                 >= request.num_prompt_tokens + request.max_tokens
             ):
                 continue
-            if self.current_step < request.next_decode_eligible_step:
+            if self.current_step + 1 < request.next_decode_eligible_step:
                 continue
             consumption = (
                 request.num_tokens_with_spec
