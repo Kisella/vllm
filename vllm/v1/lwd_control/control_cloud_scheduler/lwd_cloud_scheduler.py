@@ -437,9 +437,14 @@ class LwdCloudScheduler(LwdBaseScheduler):
         self._lwd_cleanup_arrivals(engine_core_outputs)
         carriers = getattr(model_runner_output, "lwd_down_carriers", None)
         if carriers:
+            committed = {
+                out.request_id: len(out.new_token_ids)
+                for outputs in engine_core_outputs.values()
+                for out in outputs.outputs
+            }
             for carrier in carriers:
                 self._lwd_append_carrier_c2e(
-                    carrier[:4], engine_core_outputs, nonce_snapshot
+                    carrier[:4], engine_core_outputs, nonce_snapshot, committed
                 )
         elif LwdControlDiag.disable_down_enabled():
             self._lwd_append_diag_c2e(engine_core_outputs, nonce_snapshot)
@@ -465,13 +470,9 @@ class LwdCloudScheduler(LwdBaseScheduler):
         carrier: LwdDownCarrier,
         engine_core_outputs: dict[int, EngineCoreOutputs],
         nonce_snapshot: dict[str, int],
+        committed: dict[str, int],
     ) -> None:
         meta = self._lwd_carrier_to_meta(carrier)
-        committed = {
-            out.request_id: len(out.new_token_ids)
-            for outputs in engine_core_outputs.values()
-            for out in outputs.outputs
-        }
         meta.num_accepted_tokens = [committed.get(rid, 0) for rid in meta.req_ids]
         LwdControlDiag.cloud_step(self, meta, engine_core_outputs)
         finish_reasons = self._lwd_c2e_finish_reasons(meta.req_ids, engine_core_outputs)
