@@ -739,6 +739,17 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         super()._handle_client_request(request_type, request)
 
     def _lwd_handle_refill(self, notify: LwdRefillNotify) -> None:
+        request = self.scheduler.requests.get(notify.request_id)
+        if (
+            request is not None
+            and getattr(request, "lwd_speculative_prefix", False)
+            and not getattr(request, "lwd_first_range_announced", False)
+        ):
+            # The cloud stager seeds its stage floor from the request's first
+            # chunk; a refill chunk first would pose as the embed start and
+            # its completion would never be reported. Wait for the first range.
+            self.scheduler.lwd_edge_defer_refill(notify)
+            return
         outputs = self.scheduler.lwd_edge_build_refill(notify)
         if outputs is None:
             lwd_logger.error("[edge-refill] req=%s cannot be served", notify.request_id)
@@ -763,6 +774,8 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         completion: LwdProbeCompletion | None = None,
     ) -> None:
         preferred = self._lwd_preferred_connection(completion)
+        control = getattr(self, "_lwd_prefix_control", None)
+        speculative = control is not None and control.speculative(completion, request)
         if completion is not None:
             request.lwd_prefix_nonce = completion.probe_nonce
         if completion is not None and completion.chain is not None:
@@ -779,10 +792,31 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             alignment = completion.result.alignment_tokens
             if alignment > 0:
                 hit -= hit % alignment
+            if speculative and hit <= 0:
+                # A probe miss carries no start row: embedding the whole prompt
+                # from row 0 while the cloud schedules from its authoritative
+                # hit breaks the host stage. Wait for READY, which starts both
+                # sides at that hit.
+                lwd_logger.info(
+                    "[prefix] probe miss req=%s: waiting for READY at the cloud's hit",
+                    request.request_id,
+                )
+                speculative = False
+            if speculative:
+                # The cloud re-feeds bounded-replay rows before a hit; embed
+                # from there so both sides land on the same first row. The
+                # notify still carries the hit itself: the cloud's native
+                # scheduler rewinds its reservation by the same window. (A
+                # cloud KV load that already carries the window skips its own
+                # rewind; the edge cannot see that here and those R rows go
+                # unconsumed.)
+                request.lwd_speculative_hit = hit
+                hit -= min(hit, control.replay_tokens)
+                request.lwd_speculative_prefix = True
+                request.lwd_speculative_start = hit
             request.num_computed_tokens = hit
         self._lwd_admit_and_notify(request, preferred)
-        control = getattr(self, "_lwd_prefix_control", None)
-        if control is None or request.request_id not in control.pending:
+        if speculative or control is None or request.request_id not in control.pending:
             self._lwd_enqueue_request(request)
 
     def _lwd_preferred_connection(
@@ -1019,37 +1053,35 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             if metadata.image_placeholder_spans or mrope_positions
             else None
         )
-        self._lwd_send_to_cloud(
-            dp_idx,
-            LwdRequestNotify(
-                request_id=request.request_id,
-                num_prompt_tokens=request.num_prompt_tokens,
-                block_hashes=list(
-                    self._lwd_probe_chains.get(request.request_id, request.block_hashes)
-                ),
-                eos_token_id=sampling_params.eos_token_id,
-                prefix_nonce=getattr(request, "lwd_prefix_nonce", 0),
-                skip_reading_prefix_cache=(
-                    request.skip_reading_prefix_cache
-                    or (
-                        self.lwd_config.coordination is not None
-                        and self.lwd_config.coordination.placement_only
-                    )
-                ),
-                prefix_hit_tokens=request.num_computed_tokens,
-                structured_outputs=(
-                    ""
-                    if sampling_params.structured_outputs is None
-                    else lwd_encode_structured_outputs(
-                        sampling_params.structured_outputs
-                    )
-                ),
-                reasoning_ended=reasoning_ended,
-                reasoning_parser_kwargs=reasoning_parser_kwargs,
-                **values,
+        notify = LwdRequestNotify(
+            request_id=request.request_id,
+            num_prompt_tokens=request.num_prompt_tokens,
+            block_hashes=list(
+                self._lwd_probe_chains.get(request.request_id, request.block_hashes)
             ),
-            extra=extra,
+            eos_token_id=sampling_params.eos_token_id,
+            prefix_nonce=getattr(request, "lwd_prefix_nonce", 0),
+            skip_reading_prefix_cache=(
+                request.skip_reading_prefix_cache
+                or (
+                    self.lwd_config.coordination is not None
+                    and self.lwd_config.coordination.placement_only
+                )
+            ),
+            prefix_hit_tokens=getattr(
+                request, "lwd_speculative_hit", request.num_computed_tokens
+            ),
+            prefix_speculative=getattr(request, "lwd_prefix_speculative", False),
+            structured_outputs=(
+                ""
+                if sampling_params.structured_outputs is None
+                else lwd_encode_structured_outputs(sampling_params.structured_outputs)
+            ),
+            reasoning_ended=reasoning_ended,
+            reasoning_parser_kwargs=reasoning_parser_kwargs,
+            **values,
         )
+        self._lwd_send_to_cloud(dp_idx, notify, extra=extra)
 
     def _lwd_finish_request(self, request: Request) -> None:
         self._lwd_probe_chains.pop(request.request_id, None)
