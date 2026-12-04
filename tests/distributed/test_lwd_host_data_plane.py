@@ -9,7 +9,12 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from vllm.config.lwd.topology import LwdConnectionId
+from vllm.config.lwd.topology import (
+    LwdConnectionId,
+    LwdDP,
+    LwdDPConnection,
+    LwdQosDataPlane,
+)
 from vllm.distributed.lwd.host import lwd_host_channels
 from vllm.distributed.lwd.host.ucx_io import (
     LwdBaseUcxChannelIo,
@@ -171,3 +176,54 @@ def test_sidecar_reset_uses_the_worker_data_plane_handler(
         (connection, LwdChannelType.DOWN, "send", False),
     ]
 
+
+def test_sidecar_runtime_cloud_build_needs_no_engine_listener(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A sidecar serve pair uses daemon listener ownership and stays idempotent."""
+    connection = LwdDPConnection(
+        LwdConnectionId(1, 0, 0),
+        LwdDP(dp_idx=0, addr="10.0.0.2"),
+        LwdDP(dp_idx=0, addr="10.1.0.1", data_port=5560),
+    )
+    plan = lwd_host_channels.LwdHostLinkPlan(
+        role="cloud",
+        device="npu",
+        up_block_mb=1,
+        down_block_mb=1,
+        qos=LwdQosDataPlane(),
+        sidecar=True,
+    )
+    monkeypatch.setattr(lwd_host_channels, "_CACHED_PLAN", plan)
+    monkeypatch.setattr(lwd_host_channels, "_UCX_CHANNELS_INITIALIZED", True)
+    monkeypatch.setattr(lwd_host_channels, "_UCX_IOS", {})
+    monkeypatch.setattr(lwd_host_channels, "_UCX_LISTENERS", {})
+    monkeypatch.setattr(lwd_host_channels, "_ALLOCATED_MB", 0)
+    monkeypatch.setattr(
+        lwd_host_channels,
+        "get_current_vllm_config",
+        lambda: pytest.fail("runtime-add must not require the current vLLM config"),
+    )
+    monkeypatch.setattr(torch, "Stream", lambda device, priority: device)
+
+    class _Io:
+        def __init__(self, channel, stream, config) -> None:  # noqa: ANN001
+            self.channel = channel
+            self.stream = stream
+            self.config = config
+            created.append(self)
+
+        def on_peer_restart(self, callback) -> None:  # noqa: ANN001
+            pass
+
+    created: list[_Io] = []
+    monkeypatch.setattr(lwd_host_channels, "LwdBaseUcxChannelIo", _Io)
+
+    assert lwd_host_channels.lwd_add_runtime_connection(connection) is True
+    assert len(created) == 2
+    assert [io.stream for io in created] == ["npu", "npu"]
+    assert [io.config.device for io in created] == ["npu", "npu"]
+    assert all(io.config.listener is None for io in created)
+    assert lwd_host_channels._ALLOCATED_MB == 8
+    assert lwd_host_channels.lwd_add_runtime_connection(connection) is True
+    assert len(created) == 2

@@ -123,6 +123,7 @@ class LwdHostLinkPlan:
     """Everything _build_connection_ios needs, snapshotted at init."""
 
     role: str
+    device: str
     up_block_mb: int
     down_block_mb: int
     qos: LwdQosDataPlane
@@ -510,6 +511,7 @@ def lwd_init_host_channels() -> None:
     qos = _qos_data_plane()
     plan = LwdHostLinkPlan(
         role=role,
+        device=get_current_vllm_config().device_config.device_type,
         up_block_mb=up_block_mb,
         down_block_mb=down_block_mb,
         qos=qos,
@@ -622,13 +624,10 @@ def _build_connection_ios(
                 serve = True
             io = LwdBaseUcxChannelIo(
                 channel,
-                torch.Stream(
-                    device=get_current_vllm_config().device_config.device,
-                    priority=-1,
-                ),
+                torch.Stream(device=plan.device, priority=-1),
                 LwdBaseUcxChannelIoConfig(
                     op=op,
-                    device=get_current_vllm_config().device_config.device,
+                    device=plan.device,
                     up_block_mb=plan.up_block_mb,
                     down_block_mb=plan.down_block_mb,
                     host=addr,
@@ -715,7 +714,7 @@ def lwd_add_runtime_connection(conn: LwdDPConnection) -> bool:
     if idempotent_key in _UCX_IOS:
         return True  # Already built (an idempotent replay).
     listener: LwdUcxListener | None = None
-    if plan.role == "cloud":
+    if plan.role == "cloud" and not plan.sidecar:
         listener = _UCX_LISTENERS.get(
             (conn.connection_id.cloud_id, conn.connection_id.dp_idx)
         )
