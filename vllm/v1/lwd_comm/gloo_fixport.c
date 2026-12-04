@@ -1,36 +1,45 @@
 /*
- * gloo_fixport.c v3 —— LD_PRELOAD 拦截 bind(0)，把 gloo 监听端口圈进固定段，
- * 并在 bind 日志中标注所属进程组（配合 vllm-ascend patch_distributed.py 的
- * GLOO_FIXPORT_TAG 环境变量）。
+ * gloo_fixport.c v4 —— LD_PRELOAD 拦截 bind(0)，仅把 world 组的 gloo 监听
+ * 端口圈进固定段；其余组回到内核原生临时端口分配。
  *
- * v3 新增：
- *   - bind 成功日志带 tag=<组名>:<ranks>（由 patch_distributed.py 在 new_group
- *     前设置；new_group 同步构造 gloo 监听，bind 时读到的即当前组）。
- *   - seq=<进程内第几个被改写的 bind>：建组顺序固定，可作零改动时的组映射。
+ * 定位（边云防火墙最小化）：跨边云防火墙的 gloo 连接只存在于 world 组
+ * （边↔云 full-mesh）。TP/MC2 只在云内同机互联，DCP/PCP/PP/DP 及边侧
+ * TP/MC2 为单成员组（无连接）——它们的监听端口无论落在哪都不穿防火墙，
+ * 因此保持 gloo 原生 bind(0)（内核 ip_local_port_range 临时分配）。
  *
- * v2 修复（保留）：
+ * v4 相对 v3 的变化：
+ *   - 改写仅当 GLOO_FIXPORT_TAG 以 "world:" 开头（由 vllm-ascend 的
+ *     patch_distributed.py 在 new_group 前设置，格式 "world:[0, 1, ...]"）。
+ *     其余 tag / 无 tag 的 bind(0) 一律透传。
+ *   - world 组的 bind 若因过滤条件不满足而未被改写（异常形态），打一条
+ *     [gloofix][WORLD NOT PINNED] 告警再透传：透传=临时端口=会被防火墙挡，
+ *     该日志是"shim 在跑但 patch 未生效"这一失配的排障线索。
+ *
+ * v2 修复（保留，作用于 world 改写路径）：
  *   - gloo 的 Listener 在 bind 前设置 SO_REUSEADDR。内核规则：本端有
  *     SO_REUSEADDR 时，对端同样带 REUSEADDR 且尚未 LISTEN 的 socket 不构成
- *     bind 冲突，冲突推迟到 listen() 才报 EADDRINUSE（表现为多进程 bind
- *     同端口全部成功、随后 listen 失败）。因此在端口扫描期间临时清除
- *     SO_REUSEADDR，使冲突在 bind() 立即可见，重试才能生效；绑定后恢复。
- *   - 扫描起点按 pid 错峰（base + pid % span），并行 worker 从不同端口起步。
+ *     bind 冲突，冲突推迟到 listen() 才报 EADDRINUSE。因此在扫描期间临时
+ *     清除 SO_REUSEADDR，使冲突在 bind() 立即可见；绑定后恢复。
+ *   - 扫描起点按 pid 错峰（base + pid % span），并行 worker 起步端口不同。
+ *
+ * span 最小值（world 监听每进程恰 1 个）：
+ *   边（1 worker）：稳态 1，含重启 TIME_WAIT 余量建议 SPAN=4
+ *   云（4 worker）：稳态 4，含余量建议 SPAN=8
+ *   防火墙：边↔云 双向 [BASE, BASE+SPAN)
  *
  * 编译：gcc -O2 -Wall -shared -fPIC -o libgloofixport.so gloo_fixport.c -ldl
  * 环境变量：
  *   GLOO_FIXPORT_BASE=40000     必填，段起点
- *   GLOO_FIXPORT_SPAN=200       可选，段大小（默认 200）
+ *   GLOO_FIXPORT_SPAN=8         可选，段大小（默认 8）
  *   GLOO_FIXPORT_IF_IP=x.x.x.x  可选，只改写绑到该本机 IP 的 bind
  *   GLOO_FIXPORT_VERBOSE=1      可选，默认 1
  *   GLOO_FIXPORT_TAG            由 vllm-ascend 设置，无需手工配置
  *
- * 改写条件（全部满足才动端口，否则原样透传）：
- *   1) AF_INET / AF_INET6
- *   2) TCP socket（SO_TYPE == SOCK_STREAM）
- *   3) 请求端口为 0
- *   4) 绑定的是具体 IP（排除 0.0.0.0/:: 通配与 127.0.0.1/::1 loopback，
- *      避开 Python multiprocessing 在 loopback 上的 bind(0)）
- *   5) 若设置了 GLOO_FIXPORT_IF_IP，则绑定 IP 必须等于它
+ * 部署强约束：本文件必须与 vllm-ascend 的
+ * vllm_ascend/patch/worker/patch_distributed.py（GLOO_FIXPORT_TAG 打标）
+ * 同时生效。若 shim 在跑而 patch 未同步，world 会退回临时端口，症状是
+ * 启动卡在 gloo connect 超时（无明确报错）。上线核对标准：每个 worker
+ * 日志中恰 1 行 "tag=world ... bind OK"（云 4 行、边 1 行），缺行即失配。
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -50,9 +59,9 @@
 static int (*real_bind)(int, const struct sockaddr *, socklen_t);
 
 static int  g_base    = -1;   /* 端口段起点，GLOO_FIXPORT_BASE；<=0 时整体旁路 */
-static int  g_span    = 200;  /* 段大小，GLOO_FIXPORT_SPAN */
+static int  g_span    = 8;    /* 段大小，GLOO_FIXPORT_SPAN */
 static int  g_verbose = 1;
-static int  g_seq     = 0;    /* 进程内第 N 个被改写的 bind（建组顺序固定） */
+static int  g_seq     = 0;    /* 进程内第 N 个被改写的 bind（world 应恰为 1） */
 static char g_comm[17];                 /* /proc/self/comm，日志用 */
 static char g_ifip[INET6_ADDRSTRLEN];   /* 可选严格 IP 过滤 */
 
@@ -120,7 +129,8 @@ static void gloofix_init(void)
         }
     }
 
-    logf_("[gloofix] loaded pid=%d comm=%s base=%d span=%d ifip=%s\n",
+    logf_("[gloofix] loaded pid=%d comm=%s mode=world-only base=%d span=%d "
+          "ifip=%s\n",
           (int)getpid(), g_comm, g_base, g_span,
           g_ifip[0] ? g_ifip : "(any)");
 }
@@ -142,111 +152,142 @@ int bind(int fd, const struct sockaddr *addr, socklen_t len)
         return -1;
     }
 
-    if (g_base > 0 && addr != NULL &&
-        (addr->sa_family == AF_INET || addr->sa_family == AF_INET6)) {
-
-        struct sockaddr_storage ss;
-        size_t need = (addr->sa_family == AF_INET)
-                          ? sizeof(struct sockaddr_in)
-                          : sizeof(struct sockaddr_in6);
-        if ((size_t)len < need) {
-            goto pass;
-        }
-        memcpy(&ss, addr, len);
-
-        char ip[INET6_ADDRSTRLEN] = {0};
-        in_port_t *pp = NULL;
-        int skip = 0;
-
-        if (ss.ss_family == AF_INET) {
-            struct sockaddr_in *a = (struct sockaddr_in *)&ss;
-            uint32_t h = ntohl(a->sin_addr.s_addr);
-            if ((h >> 24) == 127 || a->sin_addr.s_addr == INADDR_ANY) {
-                skip = 1;            /* loopback / 通配地址：不是 gloo 监听 */
-            }
-            inet_ntop(AF_INET, &a->sin_addr, ip, sizeof(ip));
-            pp = &a->sin_port;
-        } else {
-            struct sockaddr_in6 *a = (struct sockaddr_in6 *)&ss;
-            if (IN6_IS_ADDR_LOOPBACK(&a->sin6_addr) ||
-                IN6_IS_ADDR_UNSPECIFIED(&a->sin6_addr)) {
-                skip = 1;
-            }
-            inet_ntop(AF_INET6, &a->sin6_addr, ip, sizeof(ip));
-            pp = &a->sin6_port;
-        }
-
-        if (!skip && ntohs(*pp) == 0 && is_stream_socket(fd)) {
-            /* 可选严格过滤：只改写绑在指定网卡 IP 上的 bind */
-            if (g_ifip[0] != '\0' && strcmp(ip, g_ifip) != 0) {
-                goto pass;
-            }
-
-            /* 扫描期间清 SO_REUSEADDR：见文件头注释（v2 修复） */
-            int had_reuse = 0;
-            socklen_t rl = sizeof(had_reuse);
-            (void)getsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &had_reuse, &rl);
-            if (had_reuse) {
-                int zero = 0;
-                (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR,
-                                 &zero, sizeof(zero));
-            }
-
-            /* pid 错峰起点，环形扫描 */
-            int start = (int)(getpid() % (unsigned int)g_span);
-            int rc = -1;
-            int used_port = -1;
-            int last_errno = 0;
-
-            for (int i = 0; i < g_span; i++) {
-                int off = (start + i) % g_span;
-                in_port_t cand = (in_port_t)(g_base + off);
-                *pp = htons(cand);
-                errno = 0;
-                rc = real_bind(fd, (struct sockaddr *)&ss, len);
-                if (rc == 0) {
-                    used_port = g_base + off;
-                    break;
-                }
-                last_errno = errno;
-                if (errno != EADDRINUSE) {
-                    logf_("[gloofix] pid=%d comm=%s bind %s:%u errno=%d(%s), "
-                          "fallback to native\n",
-                          (int)getpid(), g_comm, ip, cand, errno,
-                          strerror(errno));
-                    break;
-                }
-                /* 端口被占（含 TIME_WAIT），继续试下一个 */
-            }
-
-            if (had_reuse) {
-                int one = 1;
-                (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR,
-                                 &one, sizeof(one));
-            }
-
-            if (rc == 0) {
-                /* tag 由 vllm-ascend 的 patch_distributed.py 在 new_group 前
-                 * 设置（os.environ -> putenv），建组同步，bind 时读到的
-                 * 即当前组；未设置（非该路径的 bind）显示 "-" */
-                const char *tag = getenv("GLOO_FIXPORT_TAG");
-                logf_("[gloofix] pid=%d comm=%s seq=%d tag=%s bind OK "
-                      "fd=%d %s:%u\n",
-                      (int)getpid(), g_comm, ++g_seq,
-                      tag ? tag : "-", fd, ip, (unsigned)used_port);
-                return 0;
-            }
-            if (last_errno == EADDRINUSE) {
-                logf_("[gloofix] pid=%d comm=%s band [%d,%d) exhausted "
-                      "for %s\n",
-                      (int)getpid(), g_comm, g_base, g_base + g_span, ip);
-                errno = EADDRINUSE;
-                return -1;
-            }
-            /* 非 EADDRINUSE 错误：恢复 REUSEADDR 后走原生行为 */
-            goto pass;
-        }
+    if (g_base <= 0) {
+        goto pass;
     }
+
+    /* ---- v4 门卫：只收口 world 组 ----
+     * tag 由 vllm-ascend 的 patch_distributed.py 在 new_group 前设置
+     *（os.environ -> putenv，C 层 getenv 实时可见；建组同步，bind 发生在
+     * new_group 内部，读到的即当前组）。 */
+    const char *tag = getenv("GLOO_FIXPORT_TAG");
+    if (tag == NULL || strncmp(tag, "world:", 6) != 0) {
+        goto pass;   /* 其余组 / 非该路径的 bind：内核原生临时分配 */
+    }
+
+    /* ---- 以下均为 world 组的 bind；过滤不满足 = 异常形态，告警后透传 ---- */
+    if (addr == NULL ||
+        (addr->sa_family != AF_INET && addr->sa_family != AF_INET6)) {
+        logf_("[gloofix][WORLD NOT PINNED] pid=%d unexpected family=%d, "
+              "native bind\n",
+              (int)getpid(), addr ? (int)addr->sa_family : -1);
+        goto pass;
+    }
+
+    struct sockaddr_storage ss;
+    size_t need = (addr->sa_family == AF_INET)
+                      ? sizeof(struct sockaddr_in)
+                      : sizeof(struct sockaddr_in6);
+    if ((size_t)len < need) {
+        logf_("[gloofix][WORLD NOT PINNED] pid=%d short sockaddr len=%u, "
+              "native bind\n",
+              (int)getpid(), (unsigned)len);
+        goto pass;
+    }
+    memcpy(&ss, addr, len);
+
+    char ip[INET6_ADDRSTRLEN] = {0};
+    in_port_t *pp = NULL;
+    int skip = 0;
+
+    if (ss.ss_family == AF_INET) {
+        struct sockaddr_in *a = (struct sockaddr_in *)&ss;
+        uint32_t h = ntohl(a->sin_addr.s_addr);
+        if ((h >> 24) == 127 || a->sin_addr.s_addr == INADDR_ANY) {
+            skip = 1;            /* loopback / 通配地址：不是 world 的监听 */
+        }
+        inet_ntop(AF_INET, &a->sin_addr, ip, sizeof(ip));
+        pp = &a->sin_port;
+    } else {
+        struct sockaddr_in6 *a = (struct sockaddr_in6 *)&ss;
+        if (IN6_IS_ADDR_LOOPBACK(&a->sin6_addr) ||
+            IN6_IS_ADDR_UNSPECIFIED(&a->sin6_addr)) {
+            skip = 1;
+        }
+        inet_ntop(AF_INET6, &a->sin6_addr, ip, sizeof(ip));
+        pp = &a->sin6_port;
+    }
+
+    if (skip) {
+        logf_("[gloofix][WORLD NOT PINNED] pid=%d %s binds loopback/wildcard "
+              "addr, native bind\n",
+              (int)getpid(), tag);
+        goto pass;
+    }
+    if (ntohs(*pp) != 0) {
+        /* 显式端口：尊重调用方，不改写 */
+        goto pass;
+    }
+    if (!is_stream_socket(fd)) {
+        logf_("[gloofix][WORLD NOT PINNED] pid=%d non-TCP socket, native "
+              "bind\n",
+              (int)getpid());
+        goto pass;
+    }
+    if (g_ifip[0] != '\0' && strcmp(ip, g_ifip) != 0) {
+        logf_("[gloofix][WORLD NOT PINNED] pid=%d %s not on ifip %s, "
+              "native bind\n",
+              (int)getpid(), ip, g_ifip);
+        goto pass;
+    }
+
+    /* ---- world 组监听：固定段改写（v2 机制） ---- */
+
+    /* 扫描期间清 SO_REUSEADDR：冲突在 bind() 立即可见（见文件头） */
+    int had_reuse = 0;
+    socklen_t rl = sizeof(had_reuse);
+    (void)getsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &had_reuse, &rl);
+    if (had_reuse) {
+        int zero = 0;
+        (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &zero, sizeof(zero));
+    }
+
+    /* pid 错峰起点，环形扫描 */
+    int start = (int)(getpid() % (unsigned int)g_span);
+    int rc = -1;
+    int used_port = -1;
+    int last_errno = 0;
+
+    for (int i = 0; i < g_span; i++) {
+        int off = (start + i) % g_span;
+        in_port_t cand = (in_port_t)(g_base + off);
+        *pp = htons(cand);
+        errno = 0;
+        rc = real_bind(fd, (struct sockaddr *)&ss, len);
+        if (rc == 0) {
+            used_port = g_base + off;
+            break;
+        }
+        last_errno = errno;
+        if (errno != EADDRINUSE) {
+            logf_("[gloofix] pid=%d comm=%s bind %s:%u errno=%d(%s), "
+                  "fallback to native\n",
+                  (int)getpid(), g_comm, ip, cand, errno, strerror(errno));
+            break;
+        }
+        /* 端口被占（含 TIME_WAIT / 内核临时端口撞段），继续试下一个 */
+    }
+
+    if (had_reuse) {
+        int one = 1;
+        (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    }
+
+    if (rc == 0) {
+        logf_("[gloofix] pid=%d comm=%s seq=%d tag=%s bind OK fd=%d %s:%u\n",
+              (int)getpid(), g_comm, ++g_seq, tag, fd, ip,
+              (unsigned)used_port);
+        return 0;
+    }
+    if (last_errno == EADDRINUSE) {
+        logf_("[gloofix] pid=%d comm=%s band [%d,%d) exhausted for %s "
+              "(tag=%s)\n",
+              (int)getpid(), g_comm, g_base, g_base + g_span, ip, tag);
+        errno = EADDRINUSE;
+        return -1;
+    }
+    /* 非 EADDRINUSE 错误：恢复 REUSEADDR 后走原生行为 */
+    goto pass;
 
 pass:
     return real_bind(fd, addr, len);
