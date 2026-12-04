@@ -1,11 +1,18 @@
 /*
- * gloo_fixport.c v4 —— LD_PRELOAD 拦截 bind(0)，仅把 world 组的 gloo 监听
+ * gloo_fixport.c v5 —— LD_PRELOAD 拦截 bind(0)，仅把 world 组的 gloo 监听
  * 端口圈进固定段；其余组回到内核原生临时端口分配。
  *
  * 定位（边云防火墙最小化）：跨边云防火墙的 gloo 连接只存在于 world 组
  * （边↔云 full-mesh）。TP/MC2 只在云内同机互联，DCP/PCP/PP/DP 及边侧
  * TP/MC2 为单成员组（无连接）——它们的监听端口无论落在哪都不穿防火墙，
  * 因此保持 gloo 原生 bind(0)（内核 ip_local_port_range 临时分配）。
+ *
+ * v5 相对 v4 的变化：
+ *   - GLOO_FIXPORT_BASE/SPAN 改为 bind() 时惰性读取（refresh_env）：这两个
+ *     值现在由 vllm-ascend worker 在建组前从边云 topology yaml 的
+ *     dp 级 gloo_fixport_base/span 字段解析后 export——shim 在进程构造期
+ *     （LD_PRELOAD 加载时）被加载，彼时尚未设置，构造期读取会错过。
+ *     手工在启动脚本 export 的值会被 worker 的 yaml 解析值覆盖。
  *
  * v4 相对 v3 的变化：
  *   - 改写仅当 GLOO_FIXPORT_TAG 以 "world:" 开头（由 vllm-ascend 的
@@ -28,9 +35,10 @@
  *   防火墙：边↔云 双向 [BASE, BASE+SPAN)
  *
  * 编译：gcc -O2 -Wall -shared -fPIC -o libgloofixport.so gloo_fixport.c -ldl
- * 环境变量：
- *   GLOO_FIXPORT_BASE=40000     必填，段起点
- *   GLOO_FIXPORT_SPAN=8         可选，段大小（默认 8）
+ * 环境变量（BASE/SPAN 由 vllm-ascend 从边云 yaml 解析设置，bind 时惰性读）：
+ *   GLOO_FIXPORT_BASE=40000     段起点（topology 默认 40000，同 IP 的 DP
+ *                                按 id 排序依次 +span 错开）
+ *   GLOO_FIXPORT_SPAN=8         段大小（topology 默认 = 该 DP 的 ranks 数）
  *   GLOO_FIXPORT_IF_IP=x.x.x.x  可选，只改写绑到该本机 IP 的 bind
  *   GLOO_FIXPORT_VERBOSE=1      可选，默认 1
  *   GLOO_FIXPORT_TAG            由 vllm-ascend 设置，无需手工配置
@@ -58,9 +66,9 @@
 
 static int (*real_bind)(int, const struct sockaddr *, socklen_t);
 
-static int  g_base    = -1;   /* 端口段起点，GLOO_FIXPORT_BASE；<=0 时整体旁路 */
-static int  g_span    = 8;    /* 段大小，GLOO_FIXPORT_SPAN */
-static int  g_verbose = 1;
+static int  g_base    = -1;   /* 段起点，GLOO_FIXPORT_BASE；<=0 时整体旁路（bind 时惰性刷新） */
+static int  g_span    = 8;    /* 段大小，GLOO_FIXPORT_SPAN；env 缺省 8（bind 时惰性刷新） */
+static int  g_verbose = 1;    /* 日志开关（bind 时惰性刷新） */
 static int  g_seq     = 0;    /* 进程内第 N 个被改写的 bind（world 应恰为 1） */
 static char g_comm[17];                 /* /proc/self/comm，日志用 */
 static char g_ifip[INET6_ADDRSTRLEN];   /* 可选严格 IP 过滤 */
@@ -98,26 +106,6 @@ static void gloofix_init(void)
         return;
     }
 
-    const char *s;
-    if ((s = getenv("GLOO_FIXPORT_BASE")) != NULL) {
-        g_base = atoi(s);
-    }
-    if ((s = getenv("GLOO_FIXPORT_SPAN")) != NULL && atoi(s) > 0) {
-        g_span = atoi(s);
-    }
-    if ((s = getenv("GLOO_FIXPORT_VERBOSE")) != NULL) {
-        g_verbose = atoi(s);
-    }
-    if ((s = getenv("GLOO_FIXPORT_IF_IP")) != NULL && s[0] != '\0') {
-        snprintf(g_ifip, sizeof(g_ifip), "%s", s);
-    }
-    if (g_base > 65535) {
-        g_base = -1;
-    }
-    if (g_base > 0 && g_base + g_span - 1 > 65535) {
-        g_span = 65536 - g_base;
-    }
-
     g_comm[0] = '\0';
     int fd = open("/proc/self/comm", O_RDONLY);
     if (fd >= 0) {
@@ -129,10 +117,34 @@ static void gloofix_init(void)
         }
     }
 
-    logf_("[gloofix] loaded pid=%d comm=%s mode=world-only base=%d span=%d "
-          "ifip=%s\n",
-          (int)getpid(), g_comm, g_base, g_span,
-          g_ifip[0] ? g_ifip : "(any)");
+    /* v5：BASE/SPAN 由 vllm-ascend worker 在建组前 export（见 refresh_env），
+     * 构造期不读取、只报加载。 */
+    logf_("[gloofix] loaded pid=%d comm=%s mode=world-only env=lazy\n",
+          (int)getpid(), g_comm);
+}
+
+static void refresh_env(void)
+{
+    /* v5：每次 bind 时读取。GLOO_FIXPORT_BASE/SPAN 由 vllm-ascend worker 从
+     * 边云 topology yaml 解析后 export（进程构造期尚未设置）；bind 调用稀少，
+     * 逐次读取的代价可忽略。 */
+    const char *s;
+    g_base = ((s = getenv("GLOO_FIXPORT_BASE")) != NULL) ? atoi(s) : -1;
+    g_span = (((s = getenv("GLOO_FIXPORT_SPAN")) != NULL) && atoi(s) > 0)
+                 ? atoi(s)
+                 : 8;
+    if ((s = getenv("GLOO_FIXPORT_VERBOSE")) != NULL) {
+        g_verbose = atoi(s);
+    }
+    if (((s = getenv("GLOO_FIXPORT_IF_IP")) != NULL) && s[0] != '\0') {
+        snprintf(g_ifip, sizeof(g_ifip), "%s", s);
+    }
+    if (g_base > 65535) {
+        g_base = -1;
+    }
+    if (g_base > 0 && g_base + g_span - 1 > 65535) {
+        g_span = 65536 - g_base;
+    }
 }
 
 static int is_stream_socket(int fd)
@@ -152,6 +164,7 @@ int bind(int fd, const struct sockaddr *addr, socklen_t len)
         return -1;
     }
 
+    refresh_env();
     if (g_base <= 0) {
         goto pass;
     }

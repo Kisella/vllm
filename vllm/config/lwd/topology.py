@@ -140,6 +140,12 @@ registration authority all derive through it), NOT at config time —
 the yaml may describe larger plans."""
 
 
+LWD_GLOO_FIXPORT_BASE_DEFAULT = 40000
+"""Default base of a gloo fixport band (device comm): the first band on
+an address starts here; every further DP on the same address advances by
+its own span (see ``LwdTopology.gloo_fixport_of_rank``)."""
+
+
 @dataclass(frozen=True, config=ConfigDict(extra="forbid"))
 class LwdDeployment:
     mode: Annotated[int, Field(strict=True, ge=0, le=0)]
@@ -313,6 +319,15 @@ class LwdDP:
     """Advertised HTTP coordination endpoint; derived from addr/coord_port
     when omitted. Explicit URLs support DNS, NAT and gateways whose external
     port differs from coord_port; multiple DPs may share a gateway URL."""
+    gloo_fixport_base: LwdPort | None = None
+    """Base of this DP's gloo fixport band, device comm only: the preloaded
+    bind shim pins the WORLD group's gloo listeners of this DP's workers
+    into ``[base, base + span)`` so the edge-cloud firewall opens just that
+    band. Default resolves from the topology — see
+    ``LwdTopology.gloo_fixport_of_rank``; must be omitted in host comm."""
+    gloo_fixport_span: Annotated[int, Field(strict=True, ge=1, le=65535)] | None = None
+    """Size of this DP's gloo fixport band; defaults to this DP's rank
+    count (one WORLD listener per worker process)."""
 
     @model_validator(mode="after")
     def normalize_coord_url(self) -> "LwdDP":
@@ -548,6 +563,7 @@ class LwdTopology:
         else:
             self._validate_ranks()
         self._validate_control_ports()
+        self._validate_gloo_fixport()
 
     def _validate_host_layout(self) -> None:
         """Layout rules of data_plane_comm=host (no global comm domain).
@@ -726,6 +742,34 @@ class LwdTopology:
                     f"[LWD] coord_port conflicts with {conflict} on {dp.addr}"
                 )
 
+    def _validate_gloo_fixport(self) -> None:
+        """gloo fixport fields exist only in device comm and must fit the DP.
+
+        Host comm has no cross-side gloo world to pin, so the fields are
+        rejected there instead of being silently ignored. In device comm an
+        explicit span below the DP's rank count can never hold its WORLD
+        listeners and fails here rather than at bind time.
+        """
+        dps = [dp for instance in (*self.edges, *self.clouds) for dp in instance.dp]
+        if self.is_host_comm and any(
+            dp.gloo_fixport_base is not None or dp.gloo_fixport_span is not None
+            for dp in dps
+        ):
+            raise ValueError(
+                "[LWD] gloo_fixport_base/span are device-comm-only (host comm "
+                "has no shared gloo world to pin); omit them"
+            )
+        for dp in dps:
+            if (
+                dp.gloo_fixport_span is not None
+                and dp.gloo_fixport_span < len(dp.ranks)
+            ):
+                raise ValueError(
+                    f"[LWD] gloo_fixport_span {dp.gloo_fixport_span} is below the "
+                    f"rank count {len(dp.ranks)} of its DP: the band cannot hold "
+                    "that DP's WORLD listeners"
+                )
+
     def _validate_scene(self) -> None:
         """Validate logical instance shape, independently of physical host count."""
         assert self.instance_links is not None
@@ -819,6 +863,50 @@ class LwdTopology:
         raise ValueError(
             f"[LWD] Instance not found: role={role}, instance_id={instance_id}"
         )
+
+    def gloo_fixport_of_rank(self, rank: int) -> tuple[int, int] | None:
+        """(base, span) of the gloo fixport band of the DP owning ``rank``.
+
+        Device comm only; host comm returns None (no shared gloo world, the
+        preloaded shim stays fully bypassed). ``span`` defaults to the DP's
+        rank count; ``base`` defaults to ``LWD_GLOO_FIXPORT_BASE_DEFAULT``
+        plus the resolved spans of every DP ahead of it among the DPs
+        sharing its address, ordered by (instance id, edge before cloud,
+        dp_idx) — co-located bands advance one span each (with equal spans
+        this is ``default + span * position``), DPs on distinct addresses
+        reuse the default base (independent kernel port spaces). An
+        explicit yaml value overrides its default; note that explicit bases
+        are the operator's own overlap responsibility.
+        """
+        if self.is_host_comm:
+            return None
+        entries: list[tuple[int, int, int, LwdDP]] = []
+        for role_order, instances in ((0, self.edges), (1, self.clouds)):
+            for instance in instances:
+                for dp in instance.dp:
+                    entries.append((instance.id, role_order, dp.dp_idx, dp))
+        mine = [entry for entry in entries if rank in entry[3].ranks]
+        if len(mine) != 1:
+            raise ValueError(
+                f"[LWD] rank {rank} maps to {len(mine)} DPs; expected exactly one"
+            )
+        my_dp = mine[0][3]
+        span = my_dp.gloo_fixport_span
+        if span is None:
+            span = len(my_dp.ranks)
+        if my_dp.gloo_fixport_base is not None:
+            return my_dp.gloo_fixport_base, span
+        same_addr = sorted(
+            (entry for entry in entries if entry[3].addr == my_dp.addr),
+            key=lambda entry: (entry[0], entry[1], entry[2]),
+        )
+        offset = 0
+        for entry in same_addr:
+            if entry[3] is my_dp:
+                break
+            entry_span = entry[3].gloo_fixport_span
+            offset += entry_span if entry_span is not None else len(entry[3].ranks)
+        return LWD_GLOO_FIXPORT_BASE_DEFAULT + offset, span
 
 
 # --------------------------------------------------------------------- #

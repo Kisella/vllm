@@ -40,13 +40,17 @@ SO="${INSTALL_DIR}/lib/libgloofixport.so"
 echo "[gloofix] 安装完成: $SO"
 cat <<EOF
 
-[gloofix] 两侧启动脚本追加（在启动 vllm 之前）：
-  export GLOO_FIXPORT_BASE=40000
-  export GLOO_FIXPORT_SPAN=4            # 边(1卡)=1；云(4卡)=4
+[gloofix] 两侧启动脚本只需追加（在启动 vllm 之前）：
   export LD_PRELOAD=${SO}:\$LD_PRELOAD
 
-[gloofix] 防火墙：边<->云 双向 TCP [BASE, BASE+SPAN)
-[gloofix] 上线核对：每个 worker 日志恰 1 行 "tag=world ... bind OK"，
+[gloofix] 端口段不再手工 export：vllm-ascend worker 建组前从边云 yaml 的
+           dp 级 gloo_fixport_base/span 解析并设置（span 缺省=该 DP ranks 数；
+           base 缺省=40000，同地址 DP 按 id 排序依次 +span 错开；
+           仅 data_plane_comm=device 生效，host 模式整段旁路）。
+
+[gloofix] 防火墙：边<->云 双向放行各 DP 的 [base, base+span) 段
+[gloofix] 上线核对：每个 worker 日志恰 1 行 "tag=world ... bind OK"，且
+           [lwd-gloofix] rank=N world gloo band [B, B+S) 与 yaml 一致，
            无 [WORLD NOT PINNED] / band exhausted。
            必须与 vllm-ascend 的 patch_distributed.py(GLOO_FIXPORT_TAG 打标)
            同步生效：缺一侧 world 会退回临时端口、被防火墙静默丢包。
