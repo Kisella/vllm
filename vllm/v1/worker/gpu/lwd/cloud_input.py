@@ -15,7 +15,7 @@ class LwdCloudBatchView(NamedTuple):
     idx_mapping_np: np.ndarray
     num_scheduled_tokens: np.ndarray
     num_computed_tokens_np: np.ndarray
-    prefill_len_np: np.ndarray
+    prompt_len_np: np.ndarray
     query_start_loc_np: np.ndarray
 
 
@@ -133,7 +133,7 @@ class LwdCloudInputAssembler:
             if view.idx_mapping_np[index] < 0:
                 continue
             start = int(view.num_computed_tokens_np[index])
-            prompt_len = int(view.prefill_len_np[index])
+            prompt_len = int(view.prompt_len_np[index])
             scheduled = int(view.num_scheduled_tokens[index])
             rows = min(scheduled, prompt_len - start)
             if rows > 0:
@@ -238,7 +238,7 @@ class LwdCloudInputAssembler:
         indices = []
         for window in plan:
             next_row = window.start + window.rows
-            if next_row < int(view.prefill_len_np[window.req_index]):
+            if next_row < int(view.prompt_len_np[window.req_index]):
                 indices.append(int(view.idx_mapping_np[window.req_index]))
         return indices
 
@@ -254,7 +254,7 @@ class LwdCloudInputAssembler:
         for window in plan:
             req_state_idx = int(view.idx_mapping_np[window.req_index])
             next_row = window.start + window.rows
-            if next_row >= int(view.prefill_len_np[window.req_index]):
+            if next_row >= int(view.prompt_len_np[window.req_index]):
                 continue
             if next_row >= int(self.prompt_stage.recv_rows(window.req_id)):
                 raise RuntimeError(

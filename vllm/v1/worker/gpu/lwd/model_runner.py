@@ -138,41 +138,32 @@ class LwdCloudModelRunnerMixin(GPUModelRunner):
 
     def update_requests(self, scheduler_output: SchedulerOutput) -> None:
         super().update_requests(scheduler_output)
-        req_ids = [req.req_id for req in scheduler_output.scheduled_new_reqs]
-        req_ids.extend(scheduler_output.scheduled_cached_reqs.req_ids)
+        cached = scheduler_output.scheduled_cached_reqs
+        requests = [
+            (req.req_id, req.num_computed_tokens)
+            for req in scheduler_output.scheduled_new_reqs
+        ]
+        requests.extend(zip(cached.req_ids, cached.num_computed_tokens))
+        req_ids = [req_id for req_id, _ in requests]
         for req_id in req_ids:
             self._lwd_request_connections[req_id] = self._lwd_request_connection(req_id)
         if self.worker is None:
             return
+        req_indices = np.array(
+            [self.req_states.req_id_to_index[req_id] for req_id in req_ids],
+            dtype=np.intp,
+        )
         view = LwdCloudBatchView(
-            req_ids=list(scheduler_output.scheduled_cached_reqs.req_ids),
-            idx_mapping_np=np.array(
-                [
-                    self.req_states.req_id_to_index[req_id]
-                    for req_id in scheduler_output.scheduled_cached_reqs.req_ids
-                ],
-                dtype=np.intp,
-            ),
+            req_ids=req_ids,
+            idx_mapping_np=req_indices,
             num_scheduled_tokens=np.array(
-                [
-                    scheduler_output.num_scheduled_tokens[req_id]
-                    for req_id in scheduler_output.scheduled_cached_reqs.req_ids
-                ],
+                [scheduler_output.num_scheduled_tokens[req_id] for req_id in req_ids],
                 dtype=np.int32,
             ),
             num_computed_tokens_np=np.array(
-                scheduler_output.scheduled_cached_reqs.num_computed_tokens,
-                dtype=np.int32,
+                [num_computed for _, num_computed in requests], dtype=np.int32
             ),
-            prefill_len_np=np.array(
-                [
-                    self.req_states.prefill_len.np[
-                        self.req_states.req_id_to_index[req_id]
-                    ]
-                    for req_id in scheduler_output.scheduled_cached_reqs.req_ids
-                ],
-                dtype=np.int32,
-            ),
+            prompt_len_np=self.req_states.prompt_len.np[req_indices],
             query_start_loc_np=np.array([], dtype=np.int32),
         )
         self.model_state.lwd_input_assembler.align_consumed(view)
