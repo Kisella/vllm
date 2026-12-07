@@ -245,7 +245,9 @@ def test_dynamic_cloud_without_edges_binds_its_local_shared_listener(
             listeners.append(self)
 
     host.LwdUcxListener = Listener
-    host._my_dp_identity = lambda: (1, 0)
+    host._my_dp_rank = lambda: 1
+    host._my_instance_rank = lambda: 0
+    host.lwd_dp_endpoint_rank = lambda: 0
     host.get_current_vllm_config = lambda: _dynamic_vllm_config("cloud")
 
     host.lwd_init_host_channels()
@@ -273,7 +275,9 @@ def test_dynamic_cloud_listener_outlives_connection_replacement(
             self.closed = True
 
     host.LwdUcxListener = Listener
-    host._my_dp_identity = lambda: (1, 0)
+    host._my_dp_rank = lambda: 1
+    host._my_instance_rank = lambda: 0
+    host.lwd_dp_endpoint_rank = lambda: 0
     host.get_current_vllm_config = lambda: _dynamic_vllm_config("cloud")
     host.lwd_init_host_channels()
     listener = listeners[0]
@@ -297,7 +301,9 @@ def test_dynamic_cloud_listener_outlives_connection_replacement(
 def test_dynamic_edge_without_clouds_finishes_empty_host_initialization(
     host: types.SimpleNamespace,
 ) -> None:
-    host._my_dp_identity = lambda: (0, 0)
+    host._my_dp_rank = lambda: 0
+    host._my_instance_rank = lambda: 0
+    host.lwd_dp_endpoint_rank = lambda: 0
     host.get_current_vllm_config = lambda: _dynamic_vllm_config("edge")
     host.lwd_warm_up_host_channels = lambda: pytest.fail(
         "an edge with no discovered clouds must not warm up"
