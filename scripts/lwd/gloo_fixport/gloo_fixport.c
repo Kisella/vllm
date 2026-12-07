@@ -7,12 +7,17 @@
  * TP/MC2 为单成员组（无连接）——它们的监听端口无论落在哪都不穿防火墙，
  * 因此保持 gloo 原生 bind(0)（内核 ip_local_port_range 临时分配）。
  *
+ * v6 变化（检视修复，逐项落地中）：
+ *   - sockaddr 长度防御上限：len 超过 sockaddr_storage 一律告警透传，
+ *     修复 memcpy 无上限的栈溢出隐患（检视高风险 1）。
+ *
  * v5 相对 v4 的变化：
  *   - GLOO_FIXPORT_BASE/SPAN 改为 bind() 时惰性读取（refresh_env）：这两个
- *     值现在由 vllm-ascend worker 在建组前从边云 topology yaml 的
- *     dp 级 gloo_fixport_base/span 字段解析后 export——shim 在进程构造期
+ *     值由 vllm 核心的 init_distributed_environment（_lwd_world_args 全局
+ *     rank 重映射之后、world 建组之前）从边云 topology yaml 的 dp 级
+ *     gloo_fixport_base/span 字段解析并 export——shim 在进程构造期
  *     （LD_PRELOAD 加载时）被加载，彼时尚未设置，构造期读取会错过。
- *     手工在启动脚本 export 的值会被 worker 的 yaml 解析值覆盖。
+ *     手工在启动脚本 export 的值会被该解析值覆盖。
  *
  * v4 相对 v3 的变化：
  *   - 改写仅当 GLOO_FIXPORT_TAG 以 "world:" 开头（由 vllm-ascend 的
@@ -195,6 +200,14 @@ int bind(int fd, const struct sockaddr *addr, socklen_t len)
         logf_("[gloofix][WORLD NOT PINNED] pid=%d short sockaddr len=%u, "
               "native bind\n",
               (int)getpid(), (unsigned)len);
+        goto pass;
+    }
+    /* 防御上限：len 超过 sockaddr_storage（128B）一律不碰——本 shim 拦的是
+     * 全进程 bind，不能假设调用方守规矩；改写/截断都可能破坏未知语义 */
+    if ((size_t)len > sizeof(ss)) {
+        logf_("[gloofix][WORLD NOT PINNED] pid=%d oversized sockaddr len=%u "
+              "(max %u), native bind\n",
+              (int)getpid(), (unsigned)len, (unsigned)sizeof(ss));
         goto pass;
     }
     memcpy(&ss, addr, len);
