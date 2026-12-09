@@ -61,12 +61,12 @@ class LwdHostTransferQueue(LwdBaseTransferQueue):
         self.device = device
         self._ucx_io: LwdBaseUcxChannelIo | None = None
 
-    def skip_seqno(self, seqno: int) -> None:
+    def skip_seqno(self, seqno: int, *, count_abort: bool = True) -> None:
         # Inherited bookkeeping first (held-future failing, hole advance),
         # then arm the wire-level discard recv so the frame (which the
         # peer may already have sent) is dropped instead of occupying a
         # receive block forever.
-        super().skip_seqno(seqno)
+        super().skip_seqno(seqno, count_abort=count_abort)
         if self.op == "recv":
             io = self._io()
             if io is not None:
