@@ -53,13 +53,13 @@ class _PromptStage:
         return True
 
 
-def _view(computed: int, scheduled: int, prefill_len: int) -> LwdCloudBatchView:
+def _view(computed: int, scheduled: int, prompt_len: int) -> LwdCloudBatchView:
     return LwdCloudBatchView(
         req_ids=["r1"],
         idx_mapping_np=np.array([0]),
         num_scheduled_tokens=np.array([scheduled], dtype=np.int32),
         num_computed_tokens_np=np.array([computed], dtype=np.int32),
-        prefill_len_np=np.array([prefill_len], dtype=np.int32),
+        prompt_len_np=np.array([prompt_len], dtype=np.int32),
         query_start_loc_np=np.array([0, scheduled], dtype=np.int32),
     )
 

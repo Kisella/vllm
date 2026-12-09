@@ -135,6 +135,10 @@ runner 优先使用请求准入时记录的连接；缺失时通过 `parse_edge_
 
 因此同一 cloud TP group 可在一个 native batch 中服务多个 edge；不同 edge 的 endpoint 可以位于不同 TP rank。UCX 与 device 数据面的差异仍封装在现有传输和 stager 中，V2 不增加第二条 staging 路径。
 
+`update_requests()` 必须对 `scheduled_new_reqs` 和 `scheduled_cached_reqs` 统一执行 host consumed 对齐。V2 将 preempted/resumed 请求合并进 new 列表；只对齐 cached 会在重算时留下旧 consumed，与重置后的 native computed 冲突。rewind/skip 只调整读取指针，保留 host payload 和 arrival 水位线。
+
+`LwdCloudBatchView.prompt_len_np` 必须来自 `RequestState.prompt_len`，与 V1 的 `num_prompt_tokens` 语义一致。抢占恢复时 native `prefill_len` 可能额外包含已生成的输出 token，而 UP host buffer 只有 prompt；prompt plan、lookahead、input mask、MTP overlay 和 hash 均以 prompt 长度为边界，输出 token 保留本地 token embedding。
+
 ### 6.3 MTP lookahead 不互相覆盖
 
 旧单连接实现广播整个 `next_prompt_embeds`。多连接下，后一个数据源会用自己未填写的行覆盖前一个连接的数据，因此改为：
