@@ -85,8 +85,9 @@ class LwdBaseTransferQueue:
 
     def skip_seqno(self, seqno: int, *, count_abort: bool = True) -> None:
         with self._submission_lock:
-            if seqno < (self._next_seqno or 0) or seqno in self._skipped:
+            if seqno < (self._next_seqno or 0):
                 return
+            already_skipped = seqno in self._skipped
             held = self._held.pop(seqno, None)
             if held is not None:
                 held[1]._finalize(
@@ -96,7 +97,7 @@ class LwdBaseTransferQueue:
                     aborted=True,
                 )
             self._skipped.add(seqno)
-            if count_abort:
+            if count_abort and not already_skipped:
                 lwd_observability.count(
                     self.connection,
                     self.channel_type.name,
