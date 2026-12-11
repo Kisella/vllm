@@ -535,9 +535,7 @@ def lwd_init_host_channels() -> None:
         # the ctl socket); the engine-side channels ATTACH there instead,
         # so no engine-side listener may be built (old-branch semantics).
         listener = (
-            _ensure_cloud_listener(
-                conn, conn.cloud.addr, data_port, plan.backend
-            )
+            _ensure_cloud_listener(conn, conn.cloud.addr, data_port, plan.backend)
             if role == "cloud" and not _sidecar
             else None
         )

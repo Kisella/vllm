@@ -25,7 +25,11 @@ from typing import Any
 
 UCT_PATH = (
     Path(__file__).resolve().parents[3]
-    / "vllm" / "v1" / "lwd_comm" / "data_comm" / "uct.py"
+    / "vllm"
+    / "v1"
+    / "lwd_comm"
+    / "data_comm"
+    / "uct.py"
 )
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -49,9 +53,7 @@ class _FakeLib:
             ("ib", ["rocep31s0f0", "rocep131s0f1"]),
             ("posix", ["posix"]),
         ]
-        self._comp_bufs = [
-            ctypes.create_string_buffer(64) for _ in self.components
-        ]
+        self._comp_bufs = [ctypes.create_string_buffer(64) for _ in self.components]
         self._handles = {
             ctypes.addressof(buf): entry
             for buf, entry in zip(self._comp_bufs, self.components)
@@ -63,10 +65,10 @@ class _FakeLib:
         self.tl_map: dict[str, list[tuple[str, str]]] = {
             "rocep31s0f0": [("31s0f0:1", "rc_verbs")],
             "rocep131s0f1": [
-                ("rocep131s0f1:2", "ud_verbs"),   # wrong tl: filtered
-                ("rocep131s0f1:1", "rc_verbs"),   # the wanted resource
+                ("rocep131s0f1:2", "ud_verbs"),  # wrong tl: filtered
+                ("rocep131s0f1:1", "rc_verbs"),  # the wanted resource
             ],
-            "posix": [("posix", "mm")],           # wrong tl: filtered
+            "posix": [("posix", "mm")],  # wrong tl: filtered
         }
         self.closed_mds: list[int] = []
         self.released_lists = 0
@@ -79,9 +81,9 @@ class _FakeLib:
             *[ctypes.addressof(b) for b in self._comp_bufs]
         )
         self._keep.append(arr)
-        ctypes.cast(comps_ref, ctypes.POINTER(ctypes.c_void_p))[
-            0
-        ] = ctypes.addressof(arr)
+        ctypes.cast(comps_ref, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.addressof(
+            arr
+        )
         ctypes.cast(n_ref, ctypes.POINTER(ctypes.c_uint32))[0] = len(arr)
         return 0
 
@@ -94,9 +96,7 @@ class _FakeLib:
             attr.md_resource_count = len(mds)
         if attr.field_mask & 0x4:  # MD_RESOURCES: memcpy into the CALLER's
             # array exactly like uct_component.c:114 does
-            dest = (self.m._MdResourceDesc * len(mds)).from_address(
-                attr.md_resources
-            )
+            dest = (self.m._MdResourceDesc * len(mds)).from_address(attr.md_resources)
             for i, md in enumerate(mds):
                 dest[i].md_name = md.encode()
         return 0
@@ -106,9 +106,9 @@ class _FakeLib:
 
     # -- md ---------------------------------------------------------------
     def uct_md_config_read(self, comp, env_prefix, filename, cfg_ref) -> int:
-        ctypes.cast(cfg_ref, ctypes.POINTER(ctypes.c_void_p))[
-            0
-        ] = ctypes.addressof(ctypes.create_string_buffer(16))
+        ctypes.cast(cfg_ref, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.addressof(
+            ctypes.create_string_buffer(16)
+        )
         return 0
 
     def uct_config_release(self, _cfg) -> None:
@@ -119,9 +119,7 @@ class _FakeLib:
         self._md_counter += 1
         self._md_bufs[ctypes.addressof(buf)] = md_name
         self._keep.append(buf)
-        ctypes.cast(md_ref, ctypes.POINTER(ctypes.c_void_p))[
-            0
-        ] = ctypes.addressof(buf)
+        ctypes.cast(md_ref, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.addressof(buf)
         return 0
 
     def uct_md_close(self, md) -> None:
@@ -133,9 +131,7 @@ class _FakeLib:
         return 0
 
     def uct_md_query_tl_resources(self, md, tls_ref, n_ref) -> int:
-        md_name = self._md_bufs[
-            md.value if isinstance(md, ctypes.c_void_p) else md
-        ]
+        md_name = self._md_bufs[md.value if isinstance(md, ctypes.c_void_p) else md]
         entries = self.tl_map[md_name.decode()]
         arr = (self.m._TlResourceDesc * len(entries))()
         for i, (dev, tl) in enumerate(entries):
@@ -252,46 +248,53 @@ def main() -> int:
     # module cannot be loaded standalone; execute the SHIPPED helper
     # sources (parsed from the file) in a struct-only sandbox instead
     import ast
+
     link_src = (UCT_PATH.parent / "uct_link.py").read_text(encoding="utf-8")
     tree = ast.parse(link_src)
     keep = []
     for node in tree.body:
-        if isinstance(node, ast.Assign) and any(
-            getattr(t, "id", "") in ("_ADDR_FMT", "_ADDR_HDR")
-            for t in node.targets
-        ) or isinstance(node, ast.FunctionDef) and node.name in (
-            "_pack_addrs", "_unpack_addrs", "addrs_blob_len"
+        if (
+            isinstance(node, ast.Assign)
+            and any(
+                getattr(t, "id", "") in ("_ADDR_FMT", "_ADDR_HDR") for t in node.targets
+            )
+            or isinstance(node, ast.FunctionDef)
+            and node.name in ("_pack_addrs", "_unpack_addrs", "addrs_blob_len")
         ):
             keep.append(node)
     assert len(keep) == 5, f"helpers not found: {[n.name for n in keep]}"
     ns = {"struct": struct}
     exec(compile(ast.Module(body=keep, type_ignores=[]), "uct_link.py", "exec"), ns)
     from types import SimpleNamespace
+
     uct_link = SimpleNamespace(**ns)
 
     # ---- stripe plan (multi-lane slice computation) ------------------
     import ast as _ast
+
     link_src = (UCT_PATH.parent / "uct_link.py").read_text(encoding="utf-8")
     tree = _ast.parse(link_src)
     plan_nodes = [
-        n for n in tree.body
+        n
+        for n in tree.body
         if isinstance(n, _ast.FunctionDef) and n.name == "stripe_plan"
     ]
     assert plan_nodes, "stripe_plan not found"
     ns2 = {"_u": type("U", (), {"MIN_RMA_CHUNK": 8192})()}
-    exec(compile(_ast.Module(body=plan_nodes, type_ignores=[]),
-                 "uct_link.py", "exec"), ns2)
+    exec(
+        compile(_ast.Module(body=plan_nodes, type_ignores=[]), "uct_link.py", "exec"),
+        ns2,
+    )
     stripe_plan = ns2["stripe_plan"]
     for size, n_eps in (
-        (134217728, 4),      # 128MB, 4 eps -> 4 slices
-        (134217728, 1),      # single ep -> whole frame
-        (8256, 4),           # below MIN_RMA_CHUNK -> 1 slice
-        (100000, 4),         # 12 chunks -> 4 slices, 4K-aligned
-        (33554432, 2),       # 32MB, 2 eps -> 2 slices
+        (134217728, 4),  # 128MB, 4 eps -> 4 slices
+        (134217728, 1),  # single ep -> whole frame
+        (8256, 4),  # below MIN_RMA_CHUNK -> 1 slice
+        (100000, 4),  # 12 chunks -> 4 slices, 4K-aligned
+        (33554432, 2),  # 32MB, 2 eps -> 2 slices
     ):
         plan = stripe_plan(size, n_eps)
-        assert len(plan) <= max(1, min(n_eps, size // 8192)), (
-            size, n_eps, len(plan))
+        assert len(plan) <= max(1, min(n_eps, size // 8192)), (size, n_eps, len(plan))
         total = sum(ln for _, ln in plan)
         assert total == size, (size, total)
         off = 0
@@ -310,7 +313,8 @@ def main() -> int:
         eps = [bytes([0xA0 + i]) * 4 for i in range(3)]
         blob = uct_link._pack_addrs(dev, iface, eps)
         assert uct_link.addrs_blob_len(blob) == len(blob), (
-            len(blob), uct_link.addrs_blob_len(blob)
+            len(blob),
+            uct_link.addrs_blob_len(blob),
         )
         dev2, iface2, eps2 = uct_link._unpack_addrs(blob)
         assert dev2 == dev and iface2 == iface and eps2 == eps
@@ -350,6 +354,43 @@ def main() -> int:
     res2 = uct.uct_find_resource("", "rc_verbs")
     assert res2 is res
     assert lib.released_component_list == 1
+
+    # ---- UCX_NET_DEVICES allow-list semantics (UCP-aligned) ---------
+    def _run(env: str):
+        uct._DISCOVER_CACHE.clear()
+        os.environ["UCX_NET_DEVICES"] = env
+        return uct.uct_find_resource("", "rc_verbs")
+
+    # order is not meaningful: netdev entry FIRST must still land on the
+    # RoCE device (the comma+space is stripped -- UCP itself would
+    # silently disable the spaced entry)
+    got = _run("enp131s0f1, rocep131s0f1:1")
+    assert got["dev_name"] == "rocep131s0f1:1", got["dev_name"]
+
+    # basename entry (no port) hits any port of that device
+    assert _run("rocep131s0f1")["dev_name"] == "rocep131s0f1:1"
+
+    # WITH_RANGES expansion: "rocep131s0f[1-2]:1" -> two entries
+    assert _run("rocep131s0f[1-2]:1")["dev_name"] == "rocep131s0f1:1"
+
+    # negate: everything EXCEPT the hinted device -> the other candidate
+    assert _run("^rocep131s0f1")["dev_name"] == "31s0f0:1"
+
+    # netdev-only hint matches nothing -> hard error, NO fallback (the
+    # 1210 incident fell back to an IP-less NIC and failed at
+    # iface_open with INVALID_ADDR)
+    try:
+        _run("enp131s0f1")
+    except RuntimeError as e:
+        assert "matched no rc_verbs resource" in str(e), e
+    else:
+        raise AssertionError("netdev-only hint must fail fast")
+
+    os.environ["UCX_NET_DEVICES"] = "rocep131s0f1:1,enp131s0f1"
+    print(
+        "NET-DEVICES-SEMANTICS: OK (order-insensitive, basename, "
+        "range, negate, netdev-only fails fast)"
+    )
 
     # every md that produced tl resources must have released its list
     assert lib.released_lists >= 2

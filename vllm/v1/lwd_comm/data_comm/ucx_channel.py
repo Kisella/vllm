@@ -72,9 +72,7 @@ def _load_backend(backend: str) -> Any:
 
             _UCP_MODULE = ucx_channel_ucp
         return _UCP_MODULE
-    raise ValueError(
-        f"unknown data-plane backend {backend!r}: expected 'uct' or 'ucp'"
-    )
+    raise ValueError(f"unknown data-plane backend {backend!r}: expected 'uct' or 'ucp'")
 
 
 def normalize_backend(cfg_or_backend: Any) -> str:
@@ -102,6 +100,7 @@ def make_cfg(backend: Any = DEFAULT_BACKEND, **fields: Any) -> Any:
     cls = _load_backend(normalize_backend(backend)).LwdUcxConfig
     names = {f.name for f in dataclasses.fields(cls)}
     return cls(**{k: v for k, v in fields.items() if k in names})
+
 
 # module-level convenience aliases: code that reaches through the module
 # (ucx_channel.logger, monkeypatched loggers in tests) sees the UCT

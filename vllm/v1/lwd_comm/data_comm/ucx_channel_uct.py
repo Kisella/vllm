@@ -215,6 +215,7 @@ def _tgt_hdr_parse(buf: bytes) -> tuple[int, int, int]:
         raise ConnectionError(f"bad target rkey_len {rkey_len}")
     return tag, addr, rkey_len
 
+
 # --------------------------------------------------------------------- #
 # Handshake (UHC3): UCT addresses + caps, over the persistent TCP         #
 # --------------------------------------------------------------------- #
@@ -230,8 +231,7 @@ _EXPECTS_STUCK_S = 5.0
 _DEFAULT_TL = "rc_verbs"
 
 
-def _hs_pack(max_msg: int, token: int, n_slots: int, am_max: int,
-             caps: bytes) -> bytes:
+def _hs_pack(max_msg: int, token: int, n_slots: int, am_max: int, caps: bytes) -> bytes:
     return (
         _HS_HEADER.pack(
             _HS_MAGIC, max_msg, _HS_SESSION, token, n_slots, len(caps), am_max
@@ -250,9 +250,7 @@ def _hs_parse_header(
     must keep every AM frame within min(local, peer) -- an AM larger than
     the RECEIVER's pre-posted buffer completes with 'local length error'
     and kills the receiver's QP and process."""
-    magic, max_msg, session, token, n_slots, caps_len, am_max = (
-        _HS_HEADER.unpack(hdr)
-    )
+    magic, max_msg, session, token, n_slots, caps_len, am_max = _HS_HEADER.unpack(hdr)
     if magic != _HS_MAGIC:
         raise ConnectionError(
             f"bad handshake magic {magic!r}: the peer is not UHC3 "
@@ -300,8 +298,15 @@ class LwdUcxOp:
     """
 
     __slots__ = (
-        "tag", "size", "data", "error",
-        "_ev", "_cb", "_ref", "_into_addr", "_into_cap",
+        "tag",
+        "size",
+        "data",
+        "error",
+        "_ev",
+        "_cb",
+        "_ref",
+        "_into_addr",
+        "_into_cap",
     )
 
     def __init__(
@@ -454,11 +459,15 @@ class LwdUcxChannel:
         ch._role = "connect"
         logger.warning(
             "[ucx-chan] %s connect token=%#x hs=%ss",
-            ch._name, ch._token, ch._hs_timeout_s,
+            ch._name,
+            ch._token,
+            ch._hs_timeout_s,
         )
         ch._sup_thread = threading.Thread(
-            target=ch._supervise, args=(host, port, auto_reconnect),
-            name=f"ucx-chan-sup-{ch._name}", daemon=True,
+            target=ch._supervise,
+            args=(host, port, auto_reconnect),
+            name=f"ucx-chan-sup-{ch._name}",
+            daemon=True,
         )
         ch._sup_thread.start()
         return ch
@@ -474,14 +483,19 @@ class LwdUcxChannel:
         if ch._cfg_traffic_class is not None:
             _sock.c_set_tos(ch._srv_fd, ch._cfg_traffic_class)
         _sock.c_setsockopt_int(
-            ch._srv_fd, _sock._SOL_SOCKET, _sock._SO_REUSEADDR, 1,
+            ch._srv_fd,
+            _sock._SOL_SOCKET,
+            _sock._SO_REUSEADDR,
+            1,
             what="SO_REUSEADDR",
         )
         _sock.c_bind(ch._srv_fd, host, port)
         _sock.c_listen(ch._srv_fd, 1)
         ch._acc_thread = threading.Thread(
-            target=ch._accept_loop, args=(port,),
-            name=f"ucx-chan-acc-{port}", daemon=True,
+            target=ch._accept_loop,
+            args=(port,),
+            name=f"ucx-chan-acc-{port}",
+            daemon=True,
         )
         ch._acc_thread.start()
         logger.warning(
@@ -509,8 +523,15 @@ class LwdUcxChannel:
     # ------------------------------------------------------------------ #
     # Public API (UHC1, unchanged)                                        #
     # ------------------------------------------------------------------ #
-    def send(self, tag: int, addr: int, size: int, *, ref: Any = None,
-             cb: Callable[[LwdUcxOp], None] | None = None) -> LwdUcxOp:
+    def send(
+        self,
+        tag: int,
+        addr: int,
+        size: int,
+        *,
+        ref: Any = None,
+        cb: Callable[[LwdUcxOp], None] | None = None,
+    ) -> LwdUcxOp:
         self._check_open()
         _check_tag(tag)
         if size < 0:
@@ -521,8 +542,9 @@ class LwdUcxChannel:
         self._q.put(("send", tag, addr, size, op))
         return op
 
-    def send_bytes(self, tag: int, data: bytes, *,
-                   cb: Callable[[LwdUcxOp], None] | None = None) -> LwdUcxOp:
+    def send_bytes(
+        self, tag: int, data: bytes, *, cb: Callable[[LwdUcxOp], None] | None = None
+    ) -> LwdUcxOp:
         self._check_open()
         _check_tag(tag)
         addr = ctypes.cast(ctypes.c_char_p(data), ctypes.c_void_p).value
@@ -538,9 +560,7 @@ class LwdUcxChannel:
             if blk is not None:
                 return blk
             if self._stopped:
-                raise RuntimeError(
-                    f"staging wait aborted (shutdown) on {self._name}"
-                )
+                raise RuntimeError(f"staging wait aborted (shutdown) on {self._name}")
 
     def release_staging(self, blk: LwdUcxBlock) -> None:
         self._pool.release(blk)
@@ -554,8 +574,14 @@ class LwdUcxChannel:
         self._q.put(("recv", tag, op))
         return op
 
-    def recv_into(self, tag: int, addr: int, cap: int, *,
-                  cb: Callable[[LwdUcxOp], None] | None = None) -> LwdUcxOp:
+    def recv_into(
+        self,
+        tag: int,
+        addr: int,
+        cap: int,
+        *,
+        cb: Callable[[LwdUcxOp], None] | None = None,
+    ) -> LwdUcxOp:
         self._check_open()
         _check_tag(tag)
         if cap <= 0:
@@ -683,7 +709,12 @@ class LwdUcxChannel:
                     logger.warning(
                         "[ucx-chan] %s connect %s:%d deferred (%r), retrying "
                         "(backoff %.1fs)%s",
-                        self._name, host, port, exc, backoff, hint,
+                        self._name,
+                        host,
+                        port,
+                        exc,
+                        backoff,
+                        hint,
                     )
                 time.sleep(backoff)
                 backoff = min(backoff * 2, 5.0)
@@ -693,7 +724,9 @@ class LwdUcxChannel:
                 if tries % 10 == 1:
                     logger.warning(
                         "[ucx-chan] %s connect failed (%r), backoff %.1fs",
-                        self._name, exc, backoff,
+                        self._name,
+                        exc,
+                        backoff,
                     )
                 time.sleep(backoff)
                 backoff = min(backoff * 2, 5.0)
@@ -715,7 +748,9 @@ class LwdUcxChannel:
                     break
                 logger.error(
                     "[ucx-chan] %s accept failed on port %d: %r",
-                    self._name, port, exc,
+                    self._name,
+                    port,
+                    exc,
                 )
                 time.sleep(0.2)
                 continue
@@ -723,12 +758,16 @@ class LwdUcxChannel:
                 self._linkq.put(self._build_from_fd(fd))
                 logger.warning(
                     "[ucx-chan] %s accepted from %s port %d",
-                    self._name, peer, port,
+                    self._name,
+                    peer,
+                    port,
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.error(
                     "[ucx-chan] %s handshake with %s failed: %r",
-                    self._name, peer, exc,
+                    self._name,
+                    peer,
+                    exc,
                 )
 
     def _build_link(self, host: str, port: int) -> _Link:
@@ -740,13 +779,16 @@ class LwdUcxChannel:
         # and a half-built link leaves no trace of WHY
         lwd_logger.info(
             "[ucx-chan][hs] %s: building link towards %s:%d",
-            self._name, host, port,
+            self._name,
+            host,
+            port,
         )
         try:
             link = _Link(self)
         except Exception:
             logger.exception(
-                "[ucx-chan][hs] %s: UCT link construction failed", self._name,
+                "[ucx-chan][hs] %s: UCT link construction failed",
+                self._name,
             )
             raise
         fd = _sock.c_open()
@@ -756,31 +798,43 @@ class LwdUcxChannel:
             _sock.c_connect_timeout(fd, host, port, self._hs_timeout_s)
             lwd_logger.info(
                 "[ucx-chan][hs] %s: TCP connected to %s:%d",
-                self._name, host, port,
+                self._name,
+                host,
+                port,
             )
             _sock.c_set_sock_timeouts(fd, self._hs_timeout_s)
             _set_keepalive(fd)
             # send our UHC3 hello (UCT addresses + caps + our AM bound)
             mine = _hs_pack(
-                self._block_bytes, self._token, link.caps_n_slots,
-                link.am_max, link.caps_blob,
+                self._block_bytes,
+                self._token,
+                link.caps_n_slots,
+                link.am_max,
+                link.caps_blob,
             )
             _sock.c_send_bytes(fd, mine)
             lwd_logger.info(
                 "[ucx-chan][hs] %s: hello sent (%d bytes, %d slots)",
-                self._name, len(mine), link.caps_n_slots,
+                self._name,
+                len(mine),
+                link.caps_n_slots,
             )
             # receive the peer's UHC3 reply
             hdr = _hs_recv_exact(fd, _HS_HEADER.size)
-            max_msg, session, token, n_slots, caps_len, peer_am = (
-                _hs_parse_header(hdr, self._block_bytes, self._token)
+            max_msg, session, token, n_slots, caps_len, peer_am = _hs_parse_header(
+                hdr, self._block_bytes, self._token
             )
             caps = _hs_recv_exact(fd, caps_len) if caps_len else b""
             lwd_logger.info(
                 "[ucx-chan][hs] %s: peer hello parsed (max_msg=%d "
                 "session=%d n_slots=%d caps_len=%d am_max %d->%d)",
-                self._name, max_msg, session, n_slots, caps_len,
-                link.am_max, peer_am,
+                self._name,
+                max_msg,
+                session,
+                n_slots,
+                caps_len,
+                link.am_max,
+                peer_am,
             )
             link.peer_session = session
             link.peer_max_msg = max_msg
@@ -803,7 +857,10 @@ class LwdUcxChannel:
             # the normal startup overlap.
             lwd_logger.warning(
                 "[ucx-chan][hs] %s: handshake with %s:%d failed",
-                self._name, host, port, exc_info=True,
+                self._name,
+                host,
+                port,
+                exc_info=True,
             )
             with contextlib.suppress(Exception):
                 _sock.c_close(fd)
@@ -827,20 +884,28 @@ class LwdUcxChannel:
             _set_keepalive(fd)
             if hdr is None:
                 hdr = _hs_recv_exact(fd, _HS_HEADER.size)
-            max_msg, session, token, n_slots, caps_len, peer_am = (
-                _hs_parse_header(hdr, self._block_bytes, self._token)
+            max_msg, session, token, n_slots, caps_len, peer_am = _hs_parse_header(
+                hdr, self._block_bytes, self._token
             )
             caps = _hs_recv_exact(fd, caps_len) if caps_len else b""
             lwd_logger.info(
                 "[ucx-chan][hs] %s: peer hello parsed (serve: max_msg=%d "
                 "session=%d n_slots=%d caps_len=%d am_max %d->%d)",
-                self._name, max_msg, session, n_slots, caps_len,
-                link.am_max, peer_am,
+                self._name,
+                max_msg,
+                session,
+                n_slots,
+                caps_len,
+                link.am_max,
+                peer_am,
             )
             # reply with our UHC3 (addresses + caps + our AM bound)
             mine = _hs_pack(
-                self._block_bytes, self._token, link.caps_n_slots,
-                link.am_max, link.caps_blob,
+                self._block_bytes,
+                self._token,
+                link.caps_n_slots,
+                link.am_max,
+                link.caps_blob,
             )
             _sock.c_send_bytes(fd, mine)
             link.peer_session = session
@@ -849,8 +914,8 @@ class LwdUcxChannel:
             link.set_peer_caps(n_slots, caps)
             link.connect_peer(caps)
             lwd_logger.info(
-                "[ucx-chan][hs] %s: uct_ep_connect_to_ep done -- link up "
-                "(serve)", self._name,
+                "[ucx-chan][hs] %s: uct_ep_connect_to_ep done -- link up (serve)",
+                self._name,
             )
             link.tcp_fd = fd
         except Exception:
@@ -870,7 +935,8 @@ class LwdUcxChannel:
         self._linkq.put(link)
         logger.warning(
             "[ucx-chan] %s accepted from %s port %d",
-            self._name, peer,
+            self._name,
+            peer,
             self._listener.port if self._listener is not None else -1,
         )
 
@@ -926,7 +992,8 @@ class LwdUcxChannel:
             except Exception as exc:  # noqa: BLE001
                 logger.error(
                     "[ucx-chan] %s progress error (continuing): %r",
-                    self._name, exc,
+                    self._name,
+                    exc,
                 )
             now = time.monotonic()
             if now - last_log >= _STATE_SNAPSHOT_S:
@@ -941,8 +1008,11 @@ class LwdUcxChannel:
         ):
             logger.error(
                 "[ucx-chan] %s recv expects stuck %.1fs: tags=%d min_tag=%d early=%d",
-                self._name, now - self._expects_t0,
-                len(self._expects), min(self._expects), self._early_count,
+                self._name,
+                now - self._expects_t0,
+                len(self._expects),
+                min(self._expects),
+                self._early_count,
             )
             return
         if not (self._expects or self._early_count or self._broken):
@@ -977,7 +1047,9 @@ class LwdUcxChannel:
                 lwd_logger.info(
                     "[ucx-chan][tgt] %s peer target tag=%d addr=%#x "
                     "(direct put enabled)",
-                    self._name, tag, addr,
+                    self._name,
+                    tag,
+                    addr,
                 )
             except Exception as exc:  # noqa: BLE001
                 # fd closed by link.close() is the normal exit; anything
@@ -996,9 +1068,7 @@ class LwdUcxChannel:
             return
         self._link.progress()
         if self._ep_err is not None and not self._broken:
-            self._fail_all_pending(
-                RuntimeError(f"ucx ep error status={self._ep_err}")
-            )
+            self._fail_all_pending(RuntimeError(f"ucx ep error status={self._ep_err}"))
 
     def _on_ep_error(self, status: int) -> None:
         self._ep_err = status
@@ -1062,11 +1132,15 @@ class LwdUcxChannel:
             logger.warning(
                 "[ucx-chan] %s up gen=%d peer_session=%016x%s max_msg=%dMiB "
                 "put=%s paths=%d lanes=%d eps=%d",
-                self._name, self._gen, link.peer_session,
+                self._name,
+                self._gen,
+                link.peer_session,
                 " PEER-RESTARTED" if restart else "",
                 self._block_bytes >> 20,
                 "on" if self._put_armed else "off",
-                link.n_paths, link.n_lanes, link.n_eps,
+                link.n_paths,
+                link.n_lanes,
+                link.n_eps,
             )
             if restart and self._restart_cb is not None:
                 try:
@@ -1074,12 +1148,15 @@ class LwdUcxChannel:
                 except Exception as exc:  # noqa: BLE001
                     logger.error(
                         "[ucx-chan] %s on_peer_restart callback failed: %r",
-                        self._name, exc,
+                        self._name,
+                        exc,
                     )
             if self._gen > 1:
                 lwd_logger.info(
                     "[ucx-chan] %s link REPLACED gen=%d peer_session=%016x",
-                    self._name, self._gen, link.peer_session,
+                    self._name,
+                    self._gen,
+                    link.peer_session,
                 )
         except Exception as exc:  # noqa: BLE001
             logger.error("[ucx-chan] %s adopt link failed: %r", self._name, exc)
@@ -1096,9 +1173,7 @@ class LwdUcxChannel:
             raise RuntimeError("no link")
         if self._peer_max_msg and size > self._peer_max_msg:
             op._finish(
-                error=RuntimeError(
-                    f"size {size} > peer max_msg {self._peer_max_msg}"
-                )
+                error=RuntimeError(f"size {size} > peer max_msg {self._peer_max_msg}")
             )
             return
         blk = self._find_staging_block(addr, size)
@@ -1148,8 +1223,9 @@ class LwdUcxChannel:
                 return self._pool.blocks[idx]
         return None
 
-    def _put_send(self, link: _Link, tag: int, addr: int, size: int,
-                  op: LwdUcxOp) -> None:
+    def _put_send(
+        self, link: _Link, tag: int, addr: int, size: int, op: LwdUcxOp
+    ) -> None:
         """Large frame: one-sided RDMA WRITE into the peer's slot, then a
         doorbell AM. Slot reuse is gated by the receiver's ACK."""
         blk = self._find_staging_block(addr, size)
@@ -1166,8 +1242,15 @@ class LwdUcxChannel:
         if target is not None:
             t_addr, t_rkey = target
             link.put_zcopy_send(
-                tag, addr, size, blk.index, t_addr, t_rkey, op,
-                spread=tag, targeted=True,
+                tag,
+                addr,
+                size,
+                blk.index,
+                t_addr,
+                t_rkey,
+                op,
+                spread=tag,
+                targeted=True,
             )
             return
         slot = tag % link.peer_n_slots
@@ -1185,8 +1268,14 @@ class LwdUcxChannel:
         # QPs; the receiving side is stripe-agnostic (doorbell reports the
         # whole frame)
         link.put_zcopy_send(
-            tag, addr, size, blk.index, link.peer_slot_addrs[slot],
-            link.peer_slot_rkeys[slot], op, spread=slot,
+            tag,
+            addr,
+            size,
+            blk.index,
+            link.peer_slot_addrs[slot],
+            link.peer_slot_rkeys[slot],
+            op,
+            spread=slot,
             targeted=False,
         )
 
@@ -1202,7 +1291,7 @@ class LwdUcxChannel:
             self._on_doorbell(db_tag, size, bool(flags & _DB_TARGETED))
             return
         if tag & _TAG_ACK:
-            ack_tag, = _AKP.unpack(data[: _AKP.size])
+            (ack_tag,) = _AKP.unpack(data[: _AKP.size])
             slot = ack_tag % self._n_blocks
             if ack_tag > self._slot_acked.get(slot, -1):
                 self._slot_acked[slot] = ack_tag
@@ -1218,7 +1307,9 @@ class LwdUcxChannel:
             logger.error(
                 "[ucx-chan] %s targeted doorbell tag=%d size=%d with no "
                 "pending recv (dropped: link restart or protocol error)",
-                self._name, tag, size,
+                self._name,
+                tag,
+                size,
             )
             return
         op = q.popleft()
@@ -1228,9 +1319,7 @@ class LwdUcxChannel:
                 self._expects_t0 = 0.0
         if not op._into_addr:
             op._finish(
-                error=RuntimeError(
-                    f"targeted delivery to a non-recv_into op tag={tag}"
-                )
+                error=RuntimeError(f"targeted delivery to a non-recv_into op tag={tag}")
             )
             return
         op._finish(size=size)
@@ -1266,9 +1355,7 @@ class LwdUcxChannel:
                 # keepalive); its release (weakref finalizer, fired on
                 # the last reference dying) queues the slot's ACK for
                 # the IO loop -- UCP's pre-posted-buffer lifecycle
-                fin = weakref.finalize(
-                    view, self._ack_todo.append, (self._gen, tag)
-                )
+                fin = weakref.finalize(view, self._ack_todo.append, (self._gen, tag))
                 fin.atexit = False
                 self._settle(op, view)
                 return  # ACK rides the view release
@@ -1291,16 +1378,12 @@ class LwdUcxChannel:
         _AKP.pack_into(buf, 0, tag)
         link.am_bcopy_send(tag | _TAG_ACK, bytes(buf), None)
 
-    def _send_doorbell(
-        self, tag: int, size: int, targeted: bool = False
-    ) -> None:
+    def _send_doorbell(self, tag: int, size: int, targeted: bool = False) -> None:
         link = self._link
         if link is None:
             return
         buf = bytearray(_DB.size)
-        _DB.pack_into(
-            buf, 0, tag, size, _DB_TARGETED if targeted else 0
-        )
+        _DB.pack_into(buf, 0, tag, size, _DB_TARGETED if targeted else 0)
         link.am_bcopy_send(tag | _TAG_DOORBELL, bytes(buf), None)
 
     def _do_recv(self, tag: int, op: LwdUcxOp) -> None:
@@ -1339,7 +1422,9 @@ class LwdUcxChannel:
             old_tag = next(t for t, dq in self._early.items() if dq)
             logger.warning(
                 "[ucx-chan] %s early store full (%d): drop tag=%d",
-                self._name, self._early_max, old_tag,
+                self._name,
+                self._early_max,
+                old_tag,
             )
             dq = self._early[old_tag]
             dq.popleft()
@@ -1397,8 +1482,7 @@ class LwdUcxChannel:
 def _check_tag(tag: int) -> None:
     if not 0 <= tag <= _TAG_USER_MAX:
         raise ValueError(
-            f"tag {tag} out of range [0, 2^61): top bits reserved "
-            f"(doorbell/ACK)"
+            f"tag {tag} out of range [0, 2^61): top bits reserved (doorbell/ACK)"
         )
 
 
@@ -1441,16 +1525,18 @@ class _Link:
         if ch._cfg_sl is not None:
             qos["IB_SL"] = str(int(ch._cfg_sl))
         self._link = UctLink(
-            dev, ch._tl_name,
-            err_cb=self._err_cb, am_cb=self._am_cb, am_arg=id(self),
+            dev,
+            ch._tl_name,
+            err_cb=self._err_cb,
+            am_cb=self._am_cb,
+            am_arg=id(self),
             qos=qos if qos else None,
         )
         # the UHC3 handshake body: our UCT addresses first (the peer
         # parses the 12-byte length prefix to split it off and call
         # connect_to_ep), then the per-slot caps table
-        self.caps_blob = (
-            self._link.pack_addresses()
-            + self._link.register_blocks(ch._pool.blocks)
+        self.caps_blob = self._link.pack_addresses() + self._link.register_blocks(
+            ch._pool.blocks
         )
         self.caps_n_slots = len(ch._pool.blocks)
         self._pack_closures: list[Any] = []
@@ -1512,7 +1598,9 @@ class _Link:
             lwd_logger.warning(
                 "[ucx-chan][tgt] %s publish tag=%d addr=%#x over TCP "
                 "failed (sender falls back to slot)",
-                self._name, tag, addr,
+                self._name,
+                tag,
+                addr,
             )
             return False
 
@@ -1528,7 +1616,7 @@ class _Link:
             logger.error("[ucx-chan] AM too short (%d bytes), dropping", length)
             return _UCS_OK
         buf = ctypes.string_at(data, length)
-        tag, = struct.unpack_from("!Q", buf, 0)
+        (tag,) = struct.unpack_from("!Q", buf, 0)
         payload = buf[8:]
         ch = self._ch
         try:
@@ -1548,7 +1636,7 @@ class _Link:
         length comes from the blob's own length prefix."""
         if len(caps) < _ADDR_HDR_MIN:
             raise ConnectionError("handshake body too short")
-        self._link.connect(caps[:addrs_blob_len(caps)])
+        self._link.connect(caps[: addrs_blob_len(caps)])
 
     def set_peer_caps(self, n_slots: int, caps: bytes) -> None:
         """Parse the peer's per-slot caps: (addr u64, rkey_len u32,
@@ -1588,17 +1676,29 @@ class _Link:
         if op is not None:
             op._finish(size=len(payload))
 
-    def am_zcopy_send(self, tag: int, addr: int, size: int, blk_index: int,
-                      op: LwdUcxOp) -> None:
+    def am_zcopy_send(
+        self, tag: int, addr: int, size: int, blk_index: int, op: LwdUcxOp
+    ) -> None:
         """Eager frame from a registered block: zero-copy AM. The op
         completes on the zcopy completion (fires inside progress)."""
+
         def _done() -> None:
             op._finish(size=size)
+
         self._link.am_zcopy(tag, addr, size, blk_index, _done)
 
-    def put_zcopy_send(self, tag: int, addr: int, size: int, blk_index: int,
-                       remote_addr: int, rkey: int, op: LwdUcxOp,
-                       spread: int = 0, targeted: bool = False) -> None:
+    def put_zcopy_send(
+        self,
+        tag: int,
+        addr: int,
+        size: int,
+        blk_index: int,
+        remote_addr: int,
+        rkey: int,
+        op: LwdUcxOp,
+        spread: int = 0,
+        targeted: bool = False,
+    ) -> None:
         """Large frame: RDMA WRITE into the peer's slot (or its
         pre-published consumer buffer when ``targeted``), striped across
         the link's (lanes x paths) ep grid. The op completes when every
@@ -1608,6 +1708,7 @@ class _Link:
         def _done() -> None:
             ch._send_doorbell(tag, size, targeted)
             op._finish(size=size)
+
         self._link.put_zcopy_striped(
             addr, size, blk_index, remote_addr, rkey, _done, spread
         )
