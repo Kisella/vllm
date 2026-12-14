@@ -9,8 +9,9 @@ build the connection's UCX links (or, on a shrink verdict, to retire them
 permanently). The ASSEMBLY belongs to the NPU side (vllm-ascend), which
 registers hooks at host-channel init; the layering rule is the pair's:
 the vllm repo never imports the plugin. Add failures are refusals. Remove
-failures are reported after every hook runs, so the topology baseline stays
-retryable and one failing backend cannot strand the surviving backends."""
+ failures are reported after every hook for the current connection runs, so
+ the topology baseline stays retryable. The caller owns any remaining steps
+ and later connections after such a failure."""
 
 from __future__ import annotations
 

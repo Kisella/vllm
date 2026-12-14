@@ -571,6 +571,124 @@ def test_a_stale_cloud_without_a_published_silence_verdict_is_refused(
     )
 
 
+def test_a_retirement_hook_failure_retries_the_same_candidate(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    calls = 0
+
+    def fail_once(connection: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("temporary UCX teardown failure")
+
+    monkeypatch.setattr(lwd_edge_engine, "notify_data_plane_removed", fail_once)
+    topology_file = tmp_path / "topology.yaml"
+    _write(topology_file, _cluster_payload(2, 2))
+    engine = _engine(topology_file, _cluster_payload(2, 2))
+    engine._lwd_heartbeat = LwdHeartbeatMonitor(10.0, 1.0)
+    cid = LwdConnectionId(0, 1, 0)
+    engine._lwd_heartbeat.note_adopted(cid)
+    engine._lwd_heartbeat._hello_last[cid] = time.monotonic() - 30.0
+    engine._lwd_heartbeat.sweep()
+    baseline = engine._lwd_diff_baseline.digest
+
+    _write(topology_file, _cluster_payload(2, 1))
+    rejected = engine._lwd_process_topology_reload()
+
+    assert isinstance(rejected, LwdTopologyUpdateRejected)
+    assert "topology decrement failed" in rejected.reason
+    assert engine._lwd_diff_baseline.digest == baseline
+
+    _write(topology_file, _cluster_payload(2, 1))
+    verdict = engine._lwd_process_topology_reload()
+
+    assert isinstance(verdict, LwdTopologyDecrement)
+    assert calls == 2
+    assert engine._lwd_control_plane.removed == [cid]
+
+
+def test_retired_peer_guard_tolerates_concurrent_set_updates() -> None:
+    engine: Any = object.__new__(LwdEdgeEngineCore)
+    cid = LwdConnectionId(0, 1, 0)
+    peer = LwdPeer(1, 0)
+    engine._lwd_removed_connections = {cid}
+    errors: list[Exception] = []
+
+    def writer() -> None:
+        try:
+            for _ in range(5000):
+                engine._lwd_removed_connections.add(cid)
+                engine._lwd_removed_connections.discard(cid)
+        except Exception as exc:  # pragma: no cover - regression evidence
+            errors.append(exc)
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+    for _ in range(5000):
+        engine._lwd_peer_removed(peer)
+    thread.join(timeout=5.0)
+
+    assert not errors
+    assert not thread.is_alive()
+
+
+def test_an_increment_without_frames_can_be_shrunk_again(
+    tmp_path: Path,
+) -> None:
+    topology_file = tmp_path / "topology.yaml"
+    _write(topology_file, _cluster_payload(2, 1))
+    engine = _engine(topology_file, _cluster_payload(2, 1))
+    engine._lwd_heartbeat = LwdHeartbeatMonitor(10.0, 1.0)
+
+    _write(topology_file, _cluster_payload(2, 2))
+    increment = engine._lwd_process_topology_reload()
+
+    assert increment is not None and not isinstance(
+        increment, LwdTopologyUpdateRejected
+    )
+    cid = LwdConnectionId(0, 1, 0)
+    assert engine._lwd_heartbeat.last_activity(cid) > 0.0
+    engine._lwd_heartbeat.sweep()
+    assert cid in engine._lwd_heartbeat.frozen_silent_routes()
+
+    _write(topology_file, _cluster_payload(2, 1))
+    decrement = engine._lwd_process_topology_reload()
+
+    assert isinstance(decrement, LwdTopologyDecrement)
+    assert decrement.removed_cloud_ids == (1,)
+
+
+def test_an_increment_exception_is_retryable(tmp_path: Path, monkeypatch: Any) -> None:
+    topology_file = tmp_path / "topology.yaml"
+    _write(topology_file, _payload(1))
+    engine = _engine(topology_file)
+    original = engine._lwd_apply_topology_increment
+    calls = 0
+
+    def fail_once(verdict: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("temporary worker RPC failure")
+        original(verdict)
+
+    monkeypatch.setattr(engine, "_lwd_apply_topology_increment", fail_once)
+    baseline = engine._lwd_diff_baseline.digest
+    _write(topology_file, _payload(2))
+    rejected = engine._lwd_process_topology_reload()
+
+    assert isinstance(rejected, LwdTopologyUpdateRejected)
+    assert "topology increment failed" in rejected.reason
+    assert engine._lwd_diff_baseline.digest == baseline
+
+    _write(topology_file, _payload(2))
+    verdict = engine._lwd_process_topology_reload()
+
+    assert verdict is not None and not isinstance(verdict, LwdTopologyUpdateRejected)
+    assert calls == 2
+
+
 def test_scale_in_aborts_before_removing_accounts_and_drops_late_frames(
     tmp_path: Path, monkeypatch: Any
 ) -> None:

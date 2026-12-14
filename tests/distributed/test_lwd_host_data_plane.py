@@ -345,6 +345,21 @@ def test_cloud_io_retirement_retries_failures_and_returns_budget(
     assert lwd_host_channels._ALLOCATED_MB == 0
 
 
+def test_retire_uninitialized_channels_is_not_idempotent_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection = LwdDPConnection(
+        LwdConnectionId(1, 0, 0),
+        LwdDP(dp_idx=0, addr="10.0.0.2"),
+        LwdDP(dp_idx=0, addr="10.1.0.1", data_port=5560),
+    )
+    monkeypatch.setattr(lwd_host_channels, "_CACHED_PLAN", None)
+    monkeypatch.setattr(lwd_host_channels, "_UCX_CHANNELS_INITIALIZED", False)
+
+    with pytest.raises(RuntimeError, match="host channels are not initialized"):
+        lwd_host_channels.lwd_retire_cloud_connection(connection)
+
+
 def test_remove_connection_allows_regrow_from_zero(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

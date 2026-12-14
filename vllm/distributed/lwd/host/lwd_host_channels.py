@@ -788,17 +788,15 @@ def lwd_retire_cloud_connection(conn: LwdDPConnection) -> bool:
     reconnect supervisor exits — a removed member is not awaited), and the
     host budget returns. Mid-run, like the add — on the edge engine
     thread (in-process) or the cloud's endpoint Worker (via the
-    ``lwd_retire_runtime_connection`` RPC); never raises (see
-    lwd_data_plane_hooks: the control-plane removal that follows makes the
-    member unreachable regardless). Returns True when local IOs retired,
-    False when this process held none."""
+    ``lwd_retire_runtime_connection`` RPC). Every matching IO is attempted;
+    failures are aggregated and raised so the caller can retry. Returns True
+    when local IOs retired, False when this process held none."""
     plan = _CACHED_PLAN
     if plan is None or not _UCX_CHANNELS_INITIALIZED:
-        logger.error(
-            "[LWD] connection retirement %s skipped: host channels are not initialized",
-            conn.connection_id,
+        raise RuntimeError(
+            f"[LWD] cannot retire {conn.connection_id}: "
+            "host channels are not initialized"
         )
-        return False
     keys = [
         key
         for key in tuple(_UCX_IOS)

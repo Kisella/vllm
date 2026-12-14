@@ -340,7 +340,16 @@ class LwdBaseEngineCore(EngineCoreProc):
             list(verdict.new_cloud_ids),
             len(verdict.new_connections),
         )
-        self._lwd_apply_topology_increment(verdict)
+        try:
+            self._lwd_apply_topology_increment(verdict)
+        except Exception as exc:
+            lwd_logger.exception("[LWD] topology increment failed")
+            return LwdTopologyUpdateRejected(
+                reason=(
+                    f"topology increment failed: {exc!r}; the realized "
+                    "baseline and file digest stay retryable"
+                )
+            )
         # The increment is applied (a refused data-plane half stays
         # control-plane only; the role hook retries it on the next change):
         # the baseline advances with it, so a later shrink diffs against
