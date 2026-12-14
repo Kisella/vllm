@@ -302,6 +302,12 @@ class LwdEdgeTransport(LwdControlTransport):
         link.close(linger=0)
         return link
 
+    def next_link_index(self) -> int:
+        """The slot the next `open_link` appends at: positions are stable
+        (a retired slot keeps its hole), so the plane's wire-visible link
+        indices never shift and are never reused."""
+        return len(self._links)
+
     @property
     def socket(self) -> zmq.Socket:
         for link in self._links:
@@ -314,6 +320,7 @@ class LwdEdgeTransport(LwdControlTransport):
         return [link for link in self._links if link is not None]
 
     def recv_all(self) -> list[LwdInboundFrame]:
+        """Drain frames while preserving stable, tombstoned link indices."""
         frames: list[LwdInboundFrame] = []
         for link_index, socket in enumerate(self._links):
             if socket is None:
@@ -361,6 +368,9 @@ class LwdEdgeTransport(LwdControlTransport):
     def close(self) -> None:
         """Idempotent; pending outbound frames are discarded."""
         for link in self._links:
+            # A retired slot is a None hole (remove_link): closing it would
+            # raise here and leave the IO thread's outbound socket open —
+            # ctx.term() would then block forever. Skip, they are closed.
             if link is not None:
                 link.close(linger=0)
         self._links = []

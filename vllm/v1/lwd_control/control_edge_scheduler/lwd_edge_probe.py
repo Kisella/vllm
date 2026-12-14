@@ -136,6 +136,7 @@ class LwdEdgeProbeManager:
         self._health.add_target((connection_id.cloud_id, connection_id.dp_idx))
 
     def unregister_connection(self, connection_id: LwdConnectionId) -> None:
+        """Retire a connection's probe targets and cached client state."""
         self._targets.pop(connection_id, None)
         key = (connection_id.cloud_id, connection_id.dp_idx)
         self._hash_sizes.pop(key, None)
