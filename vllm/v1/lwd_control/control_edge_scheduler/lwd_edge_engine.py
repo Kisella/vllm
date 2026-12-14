@@ -233,7 +233,9 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         # recovery verdict and it joins on its own; a beat that arrived
         # mid-assembly wins over the seeding (note_planned is idempotent).
         for connection in self.lwd_config.connections:
-            self._lwd_heartbeat.note_planned(connection.connection_id)
+            heartbeat = getattr(self, "_lwd_heartbeat", None)
+            if heartbeat is not None:
+                heartbeat.note_planned(connection.connection_id)
         # Adopted-cloud state must exist before the control plane starts:
         # a cloud's scheduling limits can arrive mid-assembly (the startup
         # wait below is exactly that arrival), and the params handler
@@ -369,6 +371,11 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                 connection.connection_id.cloud_id,
                 connection.connection_id.dp_idx,
             )
+            # A member that never starts must still reach the silence gate
+            # on a later shrink, just like a planned startup connection.
+            heartbeat = getattr(self, "_lwd_heartbeat", None)
+            if heartbeat is not None:
+                heartbeat.note_planned(connection.connection_id)
             if key in self._lwd_runtime_connections:
                 self._lwd_removed_connections.discard(connection.connection_id)
                 if key not in self._lwd_serviceable_connections:
@@ -514,6 +521,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                 for connection in mine
                 if connection.connection_id
                 not in self._lwd_heartbeat.frozen_silent_routes()
+                and connection.connection_id not in self._lwd_removed_connections
             }
         )
         if alive:
@@ -651,7 +659,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         ).connection_id
 
     def _lwd_peer_removed(self, peer: LwdPeer) -> bool:
-        """True when every connection to this (cloud, dp) was retired by
+        """True when any connection to this (cloud, dp) was retired by
         an applied shrink verdict. Keyed by the peer's (cloud, dp) pair,
         not the full connection id: the planned-set fallback in
         `_lwd_connection_of` would otherwise resolve a retired member —
@@ -659,7 +667,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         return any(
             connection_id.cloud_id == peer.instance_id
             and connection_id.dp_idx == peer.dp_rank
-            for connection_id in self._lwd_removed_connections
+            for connection_id in tuple(self._lwd_removed_connections)
         )
 
     def _lwd_dispatch_message(
