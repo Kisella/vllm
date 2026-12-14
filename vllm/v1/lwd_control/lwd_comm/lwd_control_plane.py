@@ -1165,7 +1165,10 @@ class LwdCloudControlPlane(LwdControlPlane):
         # Shrink the allowlist first so no new HELLO can win the race. The
         # current session is retired by the IO thread, which owns its registry.
         allowed = self._handshake.disallow_edge(edge_id)
-        self._pending_edge_removals.put(_LwdPendingEdgeRemoval(edge_id, done))
+        if allowed:
+            self._pending_edge_removals.put(_LwdPendingEdgeRemoval(edge_id, done))
+        elif done is not None:
+            done.set()
         return allowed
 
     def is_peer_registered(self, peer: LwdPeer) -> bool:

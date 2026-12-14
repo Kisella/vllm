@@ -29,8 +29,11 @@ import torch
 
 from vllm.config.lwd import (
     LwdConnectionId,
+    LwdTopology,
     LwdTopologyDecrement,
     LwdTopologyIncrement,
+    LwdTopologyUpdateRejected,
+    diff_topology,
 )
 from vllm.config.lwd.topology import LwdDP, LwdDPConnection
 from vllm.lwd_logger import lwd_logger
@@ -250,6 +253,12 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         self._lwd_init_prefix_cache()
         self._lwd_edges: set[LwdPeer] = set()
         self._lwd_retired_edges: set[LwdPeer] = set()
+        self._lwd_pending_decrement: LwdTopologyDecrement | None = None
+        self._lwd_pending_baseline: LwdTopology | None = None
+        self._lwd_pending_retirement_connections: dict[
+            LwdConnectionId, LwdDPConnection
+        ] = {}
+        self._lwd_pending_evictions: dict[int, threading.Event] = {}
         self._lwd_seen_connections: set[LwdConnectionId] = set()
         self._lwd_ledger = LwdCloudLedger(self.scheduler)
         self._lwd_engine_index = int(
@@ -957,20 +966,33 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             and connection.connection_id.cloud_id == self.lwd_config.instance_id
             and connection.connection_id.dp_idx == dp_rank
         ]
+        pending = getattr(self, "_lwd_pending_decrement", None)
+        if (
+            pending is not None
+            and pending.new_topology.digest != decrement.new_topology.digest
+        ):
+            return (
+                "a previous topology decrement is still retiring; finish it "
+                "or restore its original topology before starting another"
+            )
         # The gate: every removed edge that connects to this cloud DP must
         # already be unregistered (the kill-first contract's precondition).
-        alive = sorted(
-            {
-                connection.connection_id.edge_id
-                for connection in mine
-                if (
-                    LwdPeer(connection.connection_id.edge_id, dp_rank)
-                    in self._lwd_edges
-                    or plane.is_peer_registered(
+        alive = (
+            []
+            if pending is not None
+            else sorted(
+                {
+                    connection.connection_id.edge_id
+                    for connection in mine
+                    if (
                         LwdPeer(connection.connection_id.edge_id, dp_rank)
+                        in self._lwd_edges
+                        or plane.is_peer_registered(
+                            LwdPeer(connection.connection_id.edge_id, dp_rank)
+                        )
                     )
-                )
-            }
+                }
+            )
         )
         if alive:
             return (
@@ -978,6 +1000,11 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
                 "(kill the member first, wait ~one beat, then replace the "
                 "file again); serving continues on the realized plan"
             )
+        if pending is None:
+            self._lwd_pending_decrement = decrement
+            self._lwd_pending_baseline = self._lwd_diff_baseline
+            self._lwd_pending_evictions = {}
+            self._lwd_pending_retirement_connections = {}
         # Block queued and future frames before the allowlist/session teardown.
         self._lwd_retired_edges.update(
             LwdPeer(connection.connection_id.edge_id, dp_rank) for connection in mine
@@ -985,9 +1012,12 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         for edge_id in sorted(
             {connection.connection_id.edge_id for connection in mine}
         ):
-            done = threading.Event()
-            if not plane.disallow_edge(edge_id, done=done):
-                return f"edge {edge_id} is the last allowlist entry"
+            done = self._lwd_pending_evictions.get(edge_id)
+            if done is None:
+                done = threading.Event()
+                if not plane.disallow_edge(edge_id, done=done):
+                    return f"edge {edge_id} is the last allowlist entry"
+                self._lwd_pending_evictions[edge_id] = done
             if not done.wait(5.0):
                 return f"edge {edge_id} control-session eviction timed out"
             lwd_logger.error(
@@ -999,7 +1029,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         for connection in mine:
             cid = connection.connection_id
             peer = LwdPeer(cid.edge_id, dp_rank)
-            expects_worker = cid in self._lwd_runtime_connections
+            self._lwd_pending_retirement_connections[cid] = connection
             # An unregistered edge only proves its control session is gone;
             # its requests may still occupy this surviving cloud. Retire them
             # into the native ABORT path before removing any connection state.
@@ -1050,7 +1080,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
                 errors.append(f"worker retirement RPC for {cid}: {exc!r}")
                 continue
             retired = sum(1 for result in results if result is True)
-            if expects_worker and retired != 1:
+            if retired != 1:
                 errors.append(
                     f"worker retirement for {cid}: expected one endpoint, got {retired}"
                 )
@@ -1065,7 +1095,86 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             )
         if errors:
             return "; ".join(errors)
+        self._lwd_pending_decrement = None
+        self._lwd_pending_baseline = None
+        self._lwd_pending_evictions = {}
+        self._lwd_pending_retirement_connections = {}
         return None
+
+    def _lwd_pending_topology_digests(self) -> tuple[str, str] | None:
+        pending = getattr(self, "_lwd_pending_decrement", None)
+        baseline = getattr(self, "_lwd_pending_baseline", None)
+        if pending is None or baseline is None:
+            return None
+        return pending.new_topology.digest, baseline.digest
+
+    def _lwd_restore_topology_retirement(
+        self, candidate: LwdTopology
+    ) -> LwdTopologyUpdateRejected | bool:
+        pending = getattr(self, "_lwd_pending_decrement", None)
+        if pending is None:
+            return False
+        baseline = getattr(self, "_lwd_pending_baseline", None)
+        if baseline is None or candidate.digest != baseline.digest:
+            return False
+        if getattr(self, "_lwd_pending_retirement_connections", {}):
+            # Destructive retirement cannot be rolled back. Finish it, then
+            # use the normal increment path to build a fresh generation.
+            try:
+                refusal = self._lwd_apply_topology_decrement(pending)
+                if refusal is not None:
+                    return LwdTopologyUpdateRejected(reason=refusal)
+                target = pending.new_topology
+                self._lwd_diff_baseline = target
+                self._lwd_topology_file_digest = target.digest
+                regrow = diff_topology(target, candidate)
+                if not isinstance(regrow, LwdTopologyIncrement):
+                    return LwdTopologyUpdateRejected(
+                        reason="retirement restore did not produce a pure increment"
+                    )
+                self._lwd_apply_topology_increment(regrow)
+            except Exception as exc:
+                return LwdTopologyUpdateRejected(
+                    reason=(
+                        f"retirement restore/regrow failed: {exc!r}; "
+                        "the current realized plan stays retryable"
+                    )
+                )
+            self._lwd_diff_baseline = candidate
+            self._lwd_topology_file_digest = candidate.digest
+            lwd_logger.error("[LWD] retirement completed and original plan regrown")
+            return True
+        plane = self._lwd_control_plane
+        assert isinstance(plane, LwdCloudControlPlane)
+        dp_rank = self.vllm_config.parallel_config.data_parallel_index
+        try:
+            for edge_id, done in getattr(self, "_lwd_pending_evictions", {}).items():
+                if not done.wait(5.0):
+                    raise RuntimeError(
+                        f"edge {edge_id} eviction is still pending during restore"
+                    )
+            for connection in pending.removed_connections:
+                cid = connection.connection_id
+                if cid.cloud_id != self.lwd_config.instance_id or cid.dp_idx != dp_rank:
+                    continue
+                self._lwd_retired_edges.discard(LwdPeer(cid.edge_id, dp_rank))
+                plane.allow_edge(cid.edge_id)
+        except Exception as exc:
+            lwd_logger.exception("[LWD] topology retirement restore failed")
+            return LwdTopologyUpdateRejected(
+                reason=(
+                    f"topology retirement restore failed: {exc!r}; "
+                    "the original file stays retryable"
+                )
+            )
+        self._lwd_pending_decrement = None
+        self._lwd_pending_baseline = None
+        self._lwd_pending_evictions = {}
+        self._lwd_pending_retirement_connections = {}
+        lwd_logger.error(
+            "[LWD] pending topology retirement cancelled; original plan restored"
+        )
+        return True
 
     def _lwd_wire_runtime_hint_mq(self, connection: LwdConnectionId) -> None:
         """C-4: wire one runtime connection's hint/done MQ pair — the

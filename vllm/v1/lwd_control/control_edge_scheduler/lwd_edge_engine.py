@@ -537,12 +537,21 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             # Install the drop guard before touching any account: asynchronous
             # frames must not recreate state or hit a half-retired connection.
             self._lwd_removed_connections.add(cid)
+            manager = self._lwd_probe_manager
+            if isinstance(manager, LwdEdgeProbeManager):
+                probe_requests = manager.unregister_connection(cid)
+            else:
+                manager.unregister_connection(cid)
+                probe_requests = []
             # A frozen sweep only starts failure containment; it does not prove
             # every request aborted. Settle them explicitly before removing the
             # scheduler account and the future-harvest bookkeeping.
-            request_ids = self.scheduler.lwd_connection_request_ids(cid)
+            request_ids = set(self.scheduler.lwd_connection_request_ids(cid))
+            for request in probe_requests:
+                if request.request_id not in request_ids:
+                    self._lwd_abort_internally(request)
             if request_ids:
-                self.abort_requests(request_ids)
+                self.abort_requests(sorted(request_ids))
             # (a) Scheduler books first: no new request may route, score
             # or seat on the retiring connection once its account is gone.
             self.scheduler.lwd_remove_connection(cid)
@@ -556,11 +565,6 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                 client.shutdown()
             self._lwd_runtime_connections.pop(key, None)
             self._lwd_serviceable_connections.discard(key)
-            # (c) Probe targeting BEFORE the heartbeat forget: the health
-            # rotation fails open on an empty silence exclusion, so the
-            # dead target must leave the rotation first, or it would be
-            # re-admitted between these two steps.
-            self._lwd_probe_manager.unregister_connection(cid)
             # (d) Liveness accounts: the silence verdict's cached ids
             # leave every subscriber with the fresh verdict `forget`
             # emits — the exclusion must not outlive the connection.
@@ -1120,6 +1124,21 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
 
     def _lwd_drain_probe_completions(self) -> None:
         for completion in self._lwd_probe_manager.drain():
+            touched = set(completion.failed_targets)
+            touched.update(
+                candidate.connection_id for candidate in completion.candidates
+            )
+            if completion.connection_id is not None:
+                touched.add(completion.connection_id)
+            if touched & self._lwd_removed_connections:
+                lwd_logger.warning(
+                    "[edge-probe] dropping completion for retired connection "
+                    "req=%s targets=%s",
+                    completion.request.request_id,
+                    sorted(touched & self._lwd_removed_connections),
+                )
+                self._lwd_abort_internally(completion.request)
+                continue
             if not completion.activated:
                 if not completion.candidates:
                     lwd_logger.warning(
@@ -1134,9 +1153,13 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                     )
                     for candidate in completion.candidates
                 }
-                target = self.scheduler.lwd_select_probe_target(
-                    completion.request, hits
-                )
+                try:
+                    target = self.scheduler.lwd_select_probe_target(
+                        completion.request, hits
+                    )
+                except RuntimeError:
+                    self._lwd_abort_internally(completion.request)
+                    continue
                 candidate = next(
                     (
                         item
