@@ -7,6 +7,7 @@ its HELLO bounces with the not-connected rejection. Real ZMQ on loopback."""
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any
 
@@ -119,3 +120,22 @@ def test_a_restarted_member_cannot_register_after_the_allowlist_shrink() -> None
     finally:
         edge_restarted.shutdown()
         shrunk_cloud.shutdown()
+
+
+def test_disallowing_the_last_id_does_not_queue_session_eviction() -> None:
+    cloud: Any = LwdCloudControlPlane(
+        LwdCloudControlPlaneSpec(
+            instance_id=0,
+            dp_rank=0,
+            dp_size=1,
+            bind_endpoint=f"tcp://{_LWD_TEST_HOST}:15691",
+            expected_edge_ids=(1,),
+        )
+    )
+    done = threading.Event()
+    try:
+        assert cloud.disallow_edge(1, done=done) is False
+        assert done.is_set()
+        assert cloud._pending_edge_removals.empty()
+    finally:
+        cloud.shutdown()

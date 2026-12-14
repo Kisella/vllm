@@ -74,6 +74,7 @@ class _InflightProbe:
     nonce: int
     edge_id: int
     media_items: tuple[_MediaIdentity, ...]
+    targets: frozenset[LwdConnectionId] = frozenset()
     future: Any = None
     connection_id: LwdConnectionId | None = None
     candidate: LwdProbeCandidate | None = None
@@ -134,7 +135,7 @@ class LwdEdgeProbeManager:
         self._targets.setdefault(connection_id, url.rstrip("/"))
         self._health.add_target((connection_id.cloud_id, connection_id.dp_idx))
 
-    def unregister_connection(self, connection_id: LwdConnectionId) -> None:
+    def unregister_connection(self, connection_id: LwdConnectionId) -> list[Any]:
         """Kill-first scale-in: retire a connection's probe targeting — the
         URL map and the health-rotation membership leave together, so a
         removed member can neither be probed nor produce a routing
@@ -143,6 +144,15 @@ class LwdEdgeProbeManager:
         fails open, re-admitting the dead target."""
         self._targets.pop(connection_id, None)
         self._health.remove_target((connection_id.cloud_id, connection_id.dp_idx))
+        affected = [
+            inflight.request
+            for inflight in self._inflight.values()
+            if connection_id in inflight.targets
+            or inflight.connection_id == connection_id
+        ]
+        for request in affected:
+            self.abort(request.request_id)
+        return affected
 
     @property
     def enabled(self) -> bool:
@@ -260,7 +270,13 @@ class LwdEdgeProbeManager:
         self._nonce += 1
         nonce = self._nonce
         media_items = self._media_items(request)
-        inflight = _InflightProbe(request, nonce, edge_id, media_items)
+        inflight = _InflightProbe(
+            request,
+            nonce,
+            edge_id,
+            media_items,
+            targets=frozenset(targets),
+        )
         self._inflight[request.request_id] = inflight
         placement_only = not self._uses_prefix_hit(request)
 

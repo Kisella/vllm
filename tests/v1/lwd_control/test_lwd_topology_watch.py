@@ -31,6 +31,7 @@ from vllm.config.lwd import (
 )
 from vllm.config.lwd.topology import LwdConnectionId
 from vllm.v1.engine import EngineCoreRequestType
+from vllm.v1.lwd_control.control_cloud_scheduler import lwd_cloud_engine
 from vllm.v1.lwd_control.control_cloud_scheduler.lwd_cloud_engine import (
     LwdCloudEngineCore,
 )
@@ -40,6 +41,10 @@ from vllm.v1.lwd_control.control_cloud_scheduler.lwd_cloud_ledger import (
 from vllm.v1.lwd_control.control_edge_scheduler import lwd_edge_engine
 from vllm.v1.lwd_control.control_edge_scheduler.lwd_edge_engine import (
     LwdEdgeEngineCore,
+)
+from vllm.v1.lwd_control.control_edge_scheduler.lwd_edge_probe import (
+    LwdEdgeProbeManager,
+    LwdProbeCompletion,
 )
 from vllm.v1.lwd_control.control_edge_scheduler.lwd_heartbeat import (
     LwdHeartbeatMonitor,
@@ -83,7 +88,7 @@ class _RecordingPlane(LwdEdgeControlPlane):
         self.removed.append(connection_id)
 
 
-class _RecordingProbeManager:
+class _RecordingProbeManager(LwdEdgeProbeManager):
     """Stands in for the probe manager: records runtime connection
     registrations (the probe-targeting half of elastic scale-out). The
     scale API is connection-grained: register_connection takes the
@@ -93,12 +98,14 @@ class _RecordingProbeManager:
     def __init__(self) -> None:
         self.registered: list[tuple[LwdConnectionId, str]] = []
         self.unregistered: list[LwdConnectionId] = []
+        self.requests_by_connection: dict[LwdConnectionId, list[Any]] = {}
 
     def register_connection(self, connection_id: LwdConnectionId, url: str) -> None:
         self.registered.append((connection_id, url))
 
-    def unregister_connection(self, connection_id: LwdConnectionId) -> None:
+    def unregister_connection(self, connection_id: LwdConnectionId) -> list[Any]:
         self.unregistered.append(connection_id)
+        return self.requests_by_connection.get(connection_id, [])
 
     def rotation(self) -> tuple[tuple[int, int], ...]:
         # Mirrors LwdCloudHealthTracker.targets: (cloud_id, dp_idx) pairs.
@@ -139,6 +146,9 @@ class _RecordingScheduler:
 
     def lwd_add_runtime_route(self, connection_id: LwdConnectionId) -> None:
         self.serviceable.append(connection_id)
+
+    def lwd_update_cloud_params(self, *args: Any) -> None:
+        pass
 
 
 def _payload(instances: int) -> dict[str, Any]:
@@ -701,11 +711,19 @@ def test_scale_in_aborts_before_removing_accounts_and_drops_late_frames(
     engine._lwd_heartbeat._hello_last[cid] = time.monotonic() - 30.0
     engine._lwd_heartbeat.sweep()
     engine.scheduler.request_ids_by_connection[cid] = {"active-request"}
+    engine._lwd_probe_manager.requests_by_connection[cid] = [
+        SimpleNamespace(request_id="probe-request", client_index=0)
+    ]
     events: list[tuple[str, Any]] = []
     monkeypatch.setattr(
         engine,
         "abort_requests",
         lambda request_ids: events.append(("abort", request_ids)),
+    )
+    monkeypatch.setattr(
+        engine,
+        "_lwd_abort_internally",
+        lambda request: events.append(("abort-internal", request.request_id)),
     )
     remove_account = engine.scheduler.lwd_remove_connection
 
@@ -739,7 +757,8 @@ def test_scale_in_aborts_before_removing_accounts_and_drops_late_frames(
     verdict = engine._lwd_process_topology_reload()
 
     assert isinstance(verdict, LwdTopologyDecrement)
-    assert events[:3] == [
+    assert events[:4] == [
+        ("abort-internal", "probe-request"),
         ("abort", ["active-request"]),
         ("remove-account", cid),
         ("remove-link", cid),
@@ -753,6 +772,44 @@ def test_scale_in_aborts_before_removing_accounts_and_drops_late_frames(
     assert engine._lwd_dispatch_message(peer, params, None)
     assert engine._lwd_dispatch_message(peer, LwdCloudHeartbeat("late"), None)
     assert engine._lwd_heartbeat.last_activity(cid) == 0.0
+
+
+def test_a_probe_completion_without_a_live_target_aborts_only_the_request() -> None:
+    engine: Any = object.__new__(LwdEdgeEngineCore)
+    engine._lwd_removed_connections = set()
+    request = SimpleNamespace(request_id="probe-request")
+    completion = LwdProbeCompletion(request=request)
+    engine._lwd_probe_manager = SimpleNamespace(drain=lambda: [completion])
+    engine.scheduler = SimpleNamespace(
+        lwd_select_probe_target=lambda *_args: (_ for _ in ()).throw(
+            RuntimeError("no probe target")
+        )
+    )
+    aborted: list[str] = []
+    engine._lwd_abort_internally = lambda request: aborted.append(request.request_id)
+
+    engine._lwd_drain_probe_completions()
+
+    assert aborted == ["probe-request"]
+
+
+def test_an_activated_completion_for_a_retired_connection_is_not_rerouted() -> None:
+    engine: Any = object.__new__(LwdEdgeEngineCore)
+    cid = LwdConnectionId(0, 1, 0)
+    engine._lwd_removed_connections = {cid}
+    request = SimpleNamespace(request_id="activated-request")
+    engine._lwd_probe_manager = SimpleNamespace(
+        drain=lambda: [LwdProbeCompletion(request=request, connection_id=cid)]
+    )
+    aborted: list[str] = []
+    engine._lwd_abort_internally = lambda request: aborted.append(request.request_id)
+    engine._lwd_add_request_after_probe = lambda *_args: (_ for _ in ()).throw(
+        AssertionError("retired activation was rerouted")
+    )
+
+    engine._lwd_drain_probe_completions()
+
+    assert aborted == ["activated-request"]
 
 
 def test_applying_the_same_increment_twice_adds_each_link_once(
@@ -1121,6 +1178,7 @@ def test_cloud_apply_adopts_only_its_own_dp_connections(
     )
     engine._lwd_control_plane = _Plane()
     engine._lwd_retired_edges = set()
+    engine._lwd_runtime_connections = {}
     engine._lwd_hint_mqs = {}
     engine._lwd_done_mqs = {}
     engine.model_executor = SimpleNamespace(collective_rpc=fake_collective_rpc)
@@ -1543,6 +1601,7 @@ def test_a_killed_edge_is_retired_by_the_cloud_and_the_cycle_closes(
     assert engine._lwd_diff_baseline.digest == shrunk.digest
     _shared_cloud_write(topology_file, 1)
     assert engine._lwd_process_topology_reload() is None
+    monkeypatch.setattr(engine, "_lwd_build_runtime_connection", lambda conn: True)
     _shared_cloud_write(topology_file, 2)
     regrown = engine._lwd_process_topology_reload()
     assert regrown is not None and not isinstance(regrown, LwdTopologyUpdateRejected)
@@ -1572,6 +1631,7 @@ def test_cloud_retirement_rpc_failure_is_retryable(tmp_path: Path) -> None:
     assert engine._lwd_diff_baseline.digest == baseline
     assert engine._lwd_topology_file_digest == baseline
     assert cid in engine._lwd_runtime_connections
+    assert engine._lwd_pending_decrement is not None
 
     engine.model_executor = SimpleNamespace(collective_rpc=_shrink_recording_rpc)
     _shared_cloud_write(topology_file, 1)
@@ -1579,3 +1639,173 @@ def test_cloud_retirement_rpc_failure_is_retryable(tmp_path: Path) -> None:
 
     assert isinstance(verdict, LwdTopologyDecrement)
     assert cid not in engine._lwd_runtime_connections
+    assert engine._lwd_pending_decrement is None
+
+
+def test_cloud_retirement_failure_can_be_cancelled_by_restoring_the_original_file(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    topology_file = tmp_path / "cloud_topology.yaml"
+    _shared_cloud_write(topology_file, 2)
+    engine = _shrink_cloud_engine(topology_file)
+    cid = LwdConnectionId(1, 0, 0)
+    connection = engine.lwd_config.topology.connections("edge", 1)[0]
+    engine._lwd_runtime_connections[cid] = connection
+    engine._lwd_retired_edges.add(LwdPeer(1, 0))
+    engine.model_executor = SimpleNamespace(
+        collective_rpc=lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            RuntimeError("worker unavailable")
+        )
+    )
+
+    _shared_cloud_write(topology_file, 1)
+    rejected = engine._lwd_process_topology_reload()
+
+    assert isinstance(rejected, LwdTopologyUpdateRejected)
+    assert engine._lwd_pending_decrement is not None
+
+    engine.model_executor = SimpleNamespace(collective_rpc=_shrink_recording_rpc)
+    rebuilt: list[LwdConnectionId] = []
+
+    def restore_build(connection: Any) -> bool:
+        rebuilt.append(connection.connection_id)
+        return True
+
+    monkeypatch.setattr(engine, "_lwd_build_runtime_connection", restore_build)
+    _shared_cloud_write(topology_file, 2)
+    restored = engine._lwd_process_topology_reload()
+
+    assert restored is None
+    assert rebuilt == [cid]
+    assert engine._lwd_control_plane.allowed == [1]
+    assert engine._lwd_retired_edges == set()
+    assert engine._lwd_runtime_connections[cid] == connection
+    assert engine._lwd_pending_decrement is None
+
+
+def test_cloud_retirement_before_request_teardown_can_be_cancelled(
+    tmp_path: Path,
+) -> None:
+    topology_file = tmp_path / "cloud_topology.yaml"
+    _shared_cloud_write(topology_file, 2)
+    engine = _shrink_cloud_engine(topology_file)
+    engine._lwd_control_plane.disallow_edge = lambda *_args, **_kwargs: False
+
+    _shared_cloud_write(topology_file, 1)
+    rejected = engine._lwd_process_topology_reload()
+
+    assert isinstance(rejected, LwdTopologyUpdateRejected)
+    assert engine._lwd_pending_retirement_connections == {}
+
+    _shared_cloud_write(topology_file, 2)
+    assert engine._lwd_process_topology_reload() is None
+    assert engine._lwd_pending_decrement is None
+    assert engine._lwd_retired_edges == set()
+
+
+def test_cloud_eviction_retry_skips_the_initial_gate_and_reuses_the_event(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    class _ControlledEvent:
+        complete = False
+
+        def wait(self, timeout: float | None = None) -> bool:
+            return self.complete
+
+    topology_file = tmp_path / "cloud_topology.yaml"
+    _shared_cloud_write(topology_file, 2)
+    engine = _shrink_cloud_engine(topology_file)
+    event = _ControlledEvent()
+    calls: list[int] = []
+    monkeypatch.setattr(lwd_cloud_engine.threading, "Event", lambda: event)
+
+    def disallow(edge_id: int, **kwargs: Any) -> bool:
+        calls.append(edge_id)
+        return True
+
+    engine._lwd_control_plane.disallow_edge = disallow
+    engine.model_executor = SimpleNamespace(collective_rpc=_shrink_recording_rpc)
+
+    _shared_cloud_write(topology_file, 1)
+    rejected = engine._lwd_process_topology_reload()
+
+    assert isinstance(rejected, LwdTopologyUpdateRejected)
+    assert "eviction timed out" in rejected.reason
+
+    # A stale engine-side peer must not re-run the initial gate on retry.
+    engine._lwd_edges.add(LwdPeer(1, 0))
+    event.complete = True
+    _shared_cloud_write(topology_file, 1)
+    verdict = engine._lwd_process_topology_reload()
+
+    assert isinstance(verdict, LwdTopologyDecrement)
+    assert calls == [1]
+
+
+@pytest.mark.parametrize("illegal_third", [False, True], ids=["increment", "illegal"])
+def test_pending_cloud_retirement_rejects_a_third_file_and_restores_once(
+    tmp_path: Path, monkeypatch: Any, illegal_third: bool
+) -> None:
+    topology_file = tmp_path / "cloud_topology.yaml"
+    _shared_cloud_write(topology_file, 2)
+    engine = _shrink_cloud_engine(topology_file)
+    baseline = engine._lwd_topology_file_digest
+    engine.model_executor = SimpleNamespace(
+        collective_rpc=lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            RuntimeError("worker unavailable")
+        )
+    )
+
+    _shared_cloud_write(topology_file, 1)
+    assert isinstance(engine._lwd_process_topology_reload(), LwdTopologyUpdateRejected)
+    assert engine._lwd_pending_decrement is not None
+
+    _shared_cloud_write(topology_file, 3)
+    if illegal_third:
+        payload = yaml.safe_load(topology_file.read_text())
+        payload["clouds"][0]["dp"][0]["addr"] = "16.32.2.99"
+        topology_file.write_text(yaml.safe_dump(payload, sort_keys=False))
+    third = engine._lwd_process_topology_reload()
+
+    assert isinstance(third, LwdTopologyUpdateRejected)
+    assert "retirement in progress" in third.reason
+    assert engine._lwd_diff_baseline.digest == baseline
+    assert engine._lwd_topology_file_digest == baseline
+
+    engine.model_executor = SimpleNamespace(collective_rpc=_shrink_recording_rpc)
+    monkeypatch.setattr(engine, "_lwd_build_runtime_connection", lambda conn: None)
+    _shared_cloud_write(topology_file, 2)
+
+    assert engine._lwd_process_topology_reload() is None
+    assert engine._lwd_pending_decrement is None
+    assert engine._lwd_retired_edges == set()
+
+
+@pytest.mark.parametrize(
+    "bad_results", [[None, None], [True, True]], ids=["zero", "duplicate"]
+)
+def test_planned_connection_requires_one_worker_retirement_confirmation(
+    tmp_path: Path, bad_results: list[Any]
+) -> None:
+    topology_file = tmp_path / "cloud_topology.yaml"
+    _shared_cloud_write(topology_file, 2)
+    engine = _shrink_cloud_engine(topology_file)
+    baseline = engine._lwd_topology_file_digest
+    responses = iter((bad_results, [True, None]))
+    engine.model_executor = SimpleNamespace(
+        collective_rpc=lambda *_args, **_kwargs: next(responses)
+    )
+
+    _shared_cloud_write(topology_file, 1)
+    rejected = engine._lwd_process_topology_reload()
+
+    assert isinstance(rejected, LwdTopologyUpdateRejected)
+    assert "expected one endpoint" in rejected.reason
+    assert engine._lwd_topology_file_digest == baseline
+    assert engine._lwd_pending_decrement is not None
+
+    _shared_cloud_write(topology_file, 1)
+    verdict = engine._lwd_process_topology_reload()
+
+    assert isinstance(verdict, LwdTopologyDecrement)
+    assert engine._lwd_pending_decrement is None

@@ -271,6 +271,25 @@ class LwdBaseEngineCore(EngineCoreProc):
             # continues on the realized snapshot; the next tick retries.
             lwd_logger.error("[LWD] topology update rejected: unreadable file: %s", exc)
             return LwdTopologyUpdateRejected(reason=f"unreadable file: {exc}")
+        pending = self._lwd_pending_topology_digests()
+        if pending is not None:
+            target_digest, baseline_digest = pending
+            if candidate.digest == baseline_digest:
+                restored = self._lwd_restore_topology_retirement(candidate)
+                if isinstance(restored, LwdTopologyUpdateRejected):
+                    return restored
+                if restored:
+                    return None
+                return LwdTopologyUpdateRejected(
+                    reason="topology retirement restore did not complete"
+                )
+            if candidate.digest != target_digest:
+                return LwdTopologyUpdateRejected(
+                    reason=(
+                        "topology retirement in progress; write the pending "
+                        "target or restore the original topology"
+                    )
+                )
         if candidate.digest == self._lwd_topology_file_digest:
             # The file moved (mtime ticked) but its canonical content is
             # identical — comments/formatting only. The watcher IS alive;
@@ -357,6 +376,16 @@ class LwdBaseEngineCore(EngineCoreProc):
         self._lwd_diff_baseline = verdict.new_topology
         self._lwd_topology_file_digest = candidate.digest
         return verdict
+
+    def _lwd_pending_topology_digests(self) -> tuple[str, str] | None:
+        """Role hook: (pending target, original baseline), if retirement is active."""
+        return None
+
+    def _lwd_restore_topology_retirement(
+        self, candidate: LwdTopology
+    ) -> LwdTopologyUpdateRejected | bool:
+        """Role hook: cancel a pending retirement when the realized plan is restored."""
+        return False
 
     def _lwd_apply_topology_increment(self, increment: LwdTopologyIncrement) -> None:
         """Role hook: apply the half of the increment this engine owns. The
