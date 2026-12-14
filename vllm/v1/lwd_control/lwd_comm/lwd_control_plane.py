@@ -100,6 +100,11 @@ class LwdControlListener(Protocol):
     def on_fatal(self, reason: str) -> None:
         """The IO thread crashed; the plane has stopped."""
 
+    def on_tick(self) -> None:
+        """One IO loop pass completed (~``_LWD_IO_POLL_TICK_MS`` cadence).
+        A periodic poll point for engine hooks; must neither block nor
+        raise."""
+
 
 @dataclass(frozen=True, kw_only=True)
 class LwdControlPlaneSpec:
@@ -279,6 +284,26 @@ class _LwdPendingLink:
     done: threading.Event | None
 
 
+@dataclass(frozen=True)
+class _LwdPendingLinkRemoval:
+    """One queued runtime link removal (kill-first scale-in): the IO thread
+    — the same single-writer spot the addition builds in — closes the
+    DEALER, drops the handshake and the poller registration, so the
+    periodic HELLO to that cloud stops and a restarted member cannot
+    re-register."""
+
+    connection_id: LwdConnectionId
+    done: threading.Event | None
+
+
+@dataclass(frozen=True)
+class _LwdPendingEdgeRemoval:
+    """One allowlist shrink plus current-session eviction for the IO thread."""
+
+    edge_id: int
+    done: threading.Event | None
+
+
 class LwdControlPlane(ABC):
     """Common IO thread, framing, outbound queue and shutdown.
 
@@ -431,6 +456,10 @@ class LwdControlPlane(ABC):
                 return
             self._drain_pending(transport, poller)
             self._on_tick(transport, time.monotonic())
+            # The engine-side periodic poll point: after the plane-role
+            # tick, so a role hook never runs behind the listener hook.
+            assert self._listener is not None
+            self._listener.on_tick()
             if lwd_observability.enabled:
                 lwd_observability.heartbeat("control_io", state="poll")
 
@@ -537,6 +566,13 @@ class LwdControlPlane(ABC):
         retried."""
         try:
             identity = self._outbound_identity(peer)
+            if identity is None:
+                # The edge resolves None when no link reaches the peer
+                # anymore (the connection was retired by a shrink
+                # verdict); the cloud raises instead. One code path for
+                # both: drop like unreachable, count once — never hold a
+                # payload for a member that left the plan.
+                raise LwdPeerUnreachableError(f"{peer} has no live link")
             if not transport.send(LwdFrameKind.PAYLOAD, payload, identity):
                 return False
         except LwdPeerUnreachableError as e:
@@ -641,6 +677,10 @@ class LwdEdgeControlPlane(LwdControlPlane):
             connection_id: index
             for index, connection_id in enumerate(self._connection_ids)
         }
+        self._link_connections = {
+            index: connection_id
+            for index, connection_id in enumerate(self._connection_ids)
+        }
         self._session_id = uuid.uuid4().hex
         # Each DEALER registers with one explicit (edge, cloud, engine) link.
         self._handshakes: dict[LwdConnectionId, LwdEdgeHandshake] = {
@@ -667,7 +707,9 @@ class LwdEdgeControlPlane(LwdControlPlane):
         # enqueues, the IO thread executes. Empty in every deployment that
         # never adds links at runtime (device comm included), so the drain
         # hook stays a no-op there.
-        self._pending_links: SimpleQueue[_LwdPendingLink] = SimpleQueue()
+        self._pending_links: SimpleQueue[_LwdPendingLink | _LwdPendingLinkRemoval] = (
+            SimpleQueue()
+        )
 
     def add_link(
         self,
@@ -693,6 +735,17 @@ class LwdEdgeControlPlane(LwdControlPlane):
             _LwdPendingLink(endpoint, connection_id, cloud_dp_size, done)
         )
 
+    def remove_link(
+        self, connection_id: LwdConnectionId, *, done: threading.Event | None = None
+    ) -> None:
+        """Queue one cloud link for the IO thread to retire at the next
+        poll gap (kill-first scale-in): the DEALER closes, the poller and
+        handshake drop it — the periodic HELLO to that cloud stops, and
+        with no handshake a restarted member cannot re-register. Any
+        thread may call; idempotent: an unknown connection id is a silent
+        no-op (a replayed decrement retires nothing twice)."""
+        self._pending_links.put(_LwdPendingLinkRemoval(connection_id, done))
+
     def _drain_pending(
         self, transport: LwdControlTransport, poller: zmq.Poller
     ) -> None:
@@ -702,7 +755,57 @@ class LwdEdgeControlPlane(LwdControlPlane):
                 pending = self._pending_links.get_nowait()
             except QueueEmpty:
                 return
-            self._open_pending_link(transport, poller, pending)
+            if isinstance(pending, _LwdPendingLinkRemoval):
+                self._remove_pending_link(transport, poller, pending)
+            else:
+                self._open_pending_link(transport, poller, pending)
+
+    def _remove_pending_link(
+        self,
+        transport: LwdEdgeTransport,
+        poller: zmq.Poller,
+        pending: "_LwdPendingLinkRemoval",
+    ) -> None:
+        index = self._link_indices.pop(pending.connection_id, None)
+        handshake = self._handshakes.pop(pending.connection_id, None)
+        if index is not None:
+            self._link_connections.pop(index, None)
+        if index is None or handshake is None:
+            # Idempotent replay (or the link never opened): nothing to
+            # retire. An index without a handshake cannot exist — both are
+            # installed together.
+            if index is not None:  # restore the popped half of a torn pair
+                self._link_indices[pending.connection_id] = index
+            if pending.done is not None:
+                pending.done.set()
+            return
+        link = transport.link_at(index)
+        if link is not None:
+            poller.unregister(link)
+        transport.close_link(index)
+        # The peer leaves only when no surviving connection still reaches
+        # it: in edge_share one shared engine serves several logical edge
+        # ids, and two pairs may share the (cloud_id, dp_idx) peer.
+        peer = handshake.cloud
+        if peer is not None and not any(
+            (candidate.cloud_id, candidate.dp_idx)
+            == (pending.connection_id.cloud_id, pending.connection_id.dp_idx)
+            for candidate in self._connection_ids
+            if candidate != pending.connection_id
+        ):
+            self._registered_peers.discard(peer)
+            self._held.pop(peer, None)
+            self._held_since.pop(peer, None)
+            self._num_dropped.pop(peer, None)
+        lwd_logger.info(
+            "control plane %s: link %d retired (connection %s); the "
+            "periodic HELLO to this cloud stops",
+            self._label,
+            index,
+            pending.connection_id,
+        )
+        if pending.done is not None:
+            pending.done.set()
 
     def _open_pending_link(
         self,
@@ -721,7 +824,11 @@ class LwdEdgeControlPlane(LwdControlPlane):
             if pending.done is not None:
                 pending.done.set()
             return
-        index = len(self._connection_ids)
+        # The wire-visible link index is the socket's SLOT in the
+        # transport: positions are stable (a removal keeps its hole), so
+        # survivors never shift and an index is never reused — the cloud
+        # ROUTER routes the session by this index.
+        index = transport.next_link_index()
         identity = lwd_edge_identity(
             pending.connection_id.edge_id,
             pending.connection_id.dp_idx,
@@ -729,8 +836,12 @@ class LwdEdgeControlPlane(LwdControlPlane):
         )
         link = transport.open_link(self._ctx, pending.endpoint, identity)
         poller.register(link, zmq.POLLIN)
-        self._endpoints = (*self._endpoints, pending.endpoint)
-        self._connection_ids = (*self._connection_ids, pending.connection_id)
+        # Membership history is append-only and deduped: a regrown id (a
+        # removal kept it here) only takes its new link slot, above.
+        if pending.connection_id not in self._connection_ids:
+            self._endpoints = (*self._endpoints, pending.endpoint)
+            self._connection_ids = (*self._connection_ids, pending.connection_id)
+        self._link_connections[index] = pending.connection_id
         self._link_indices[pending.connection_id] = index
         self._handshakes[pending.connection_id] = LwdEdgeHandshake(
             LwdLinkHello(
@@ -937,8 +1048,10 @@ class LwdEdgeControlPlane(LwdControlPlane):
         if identity is None:
             return None
         try:
-            connection_id = self._connection_ids[int(identity)]
-        except (ValueError, IndexError):
+            connection_id = self._link_connections.get(int(identity))
+        except ValueError:
+            return None
+        if connection_id is None:
             return None
         handshake = self._handshakes.get(connection_id)
         if handshake is None:
@@ -1010,6 +1123,7 @@ class LwdCloudControlPlane(LwdControlPlane):
             spec.expected_edge_ids,
             spec.runner_kind,
         )
+        self._pending_edge_removals: SimpleQueue[_LwdPendingEdgeRemoval] = SimpleQueue()
 
     def allow_edge(self, edge_id: int) -> None:
         """Admit one more edge id to the handshake allowlist (elastic
@@ -1017,6 +1131,42 @@ class LwdCloudControlPlane(LwdControlPlane):
         plan). The swap is atomic; the IO thread's check sees either the
         old or the new set."""
         self._handshake.allow_edge(edge_id)
+
+    def disallow_edge(
+        self, edge_id: int, *, done: threading.Event | None = None
+    ) -> bool:
+        """Retire one edge id from the handshake allowlist (kill-first
+        scale-in, the mirror of allow_edge): a removed edge's next HELLO
+        bounces and a restarted member cannot re-register. Returns False
+        when the id is the last one in the set (an empty allowlist means
+        "every id allowed" — see the handshake) and the id stays; the
+        caller logs it."""
+        # Shrink the allowlist first so no new HELLO can win the race. The
+        # current session is retired by the IO thread, which owns its registry.
+        allowed = self._handshake.disallow_edge(edge_id)
+        self._pending_edge_removals.put(_LwdPendingEdgeRemoval(edge_id, done))
+        return allowed
+
+    def is_peer_registered(self, peer: LwdPeer) -> bool:
+        return peer in self._registered_peers
+
+    def _drain_pending(
+        self, transport: LwdControlTransport, poller: zmq.Poller
+    ) -> None:
+        while True:
+            try:
+                pending = self._pending_edge_removals.get_nowait()
+            except QueueEmpty:
+                return
+            try:
+                peer = LwdPeer(pending.edge_id, self.spec.dp_rank)
+                if self._handshake.drop_peer(peer) is not None:
+                    self._unregister_peer(
+                        peer, "edge removed from the topology allowlist"
+                    )
+            finally:
+                if pending.done is not None:
+                    pending.done.set()
 
     def _create_transport(self) -> LwdControlTransport:
         return LwdCloudTransport(self.endpoint)
