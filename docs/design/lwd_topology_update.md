@@ -1,10 +1,10 @@
-# LWD Runtime Topology Update — Increment Contract (item 1)
+# LWD Runtime Topology Update Contract
 
 > Elastic scale-out of the host-RoCE scenes — `edge_share` and the
-> `lwd_cluster` full-mesh family — reviewed item by item. This document fixes the **increment comparison contract** — the
-> foundation of Phase A (detect). Later items (trigger method, control-plane
-> link addition, data-plane incremental assembly, digest split) extend this
-> document as they are approved.
+> `lwd_cluster` full-mesh family — reviewed item by item. This document fixes the **addition/removal comparison contract** — the
+> foundation of Phase A (detect). The trigger, control-plane and data-plane
+> additions, kill-first retirement, failure recovery and digest split below
+> describe the current implementation.
 >
 > Related: `lwd_peer_restart_recovery.md` (the restart-recovery design
 > this feature builds on).
@@ -16,16 +16,18 @@
   shape (one-edge-one-cloud, N edges × 1 cloud, N × M) follows the
   instance lists, not the label. The HCCL (device-comm)
   path is untouched: the watch is gated on host comm plus the scene/role
-  rules below, and the increment contract itself is pure config-layer
+  rules below, and the comparison contract itself is pure config-layer
   code.
 * **Knowledge source**: the yaml file on the edge host doubles as the
-  shared store. The operator adds new instances (with their
-  `addr/ctrl_port/data_port`) to the file; the engine re-reads it at
-  runtime. No separate database, no registration protocol.
+  shared store. The operator adds instances (with their
+  `addr/ctrl_port/data_port`) or removes killed instances from the file;
+  the engine re-reads it at runtime. No separate database, no registration
+  protocol.
 * **Shrink is its own verdict, applied in phases (kill-first)**: a pure
-  removal is detected as `LwdTopologyDecrement` — tail-only by the id
-  contiguity validation, survivors byte-identical, one direction per
-  change, the link set moves by exactly the removed instances' links.
+  removal is detected as `LwdTopologyDecrement` — arbitrary sparse instance
+  IDs in host-comm `lwd_cluster`, tail-only in layouts that retain contiguous
+  IDs, survivors byte-identical, one direction per change, and the link set
+  moves by exactly the removed instances' links.
   **Phase A** (landed) wires detection; **Phase B** (landed) retires the
   EDGE half — a silent removed cloud loses its scheduler books, probe
   target, liveness accounts, data-plane links (supervisor stopped, retry
@@ -60,19 +62,21 @@ and no separate database:
   engine's input queue — the same host pattern as the liveness
   heartbeat: the poll thread owns nothing but the stat and the tick, and
   the engine thread (the single writer) re-reads, validates, diffs and
-  calls the role's `_lwd_apply_topology_increment` hook (the edge builds
-  its halves; the cloud's steps arrive as C-2..C-4 below).
+  calls the role's increment or decrement apply hook (the edge builds or
+  retires its half; the cloud's addition steps are C-2..C-4 below).
 * **Deployment discipline**: edits must go through temp-file + atomic
   rename. A half-written file is caught by parse validation (rejected,
   serving continues); a `touch` with unchanged content no-ops on the
   digest fast path.
-* **Reload behavior**: an accepted increment is logged
-  (`[LWD] topology increment detected: +N pair(s) ...`) and passed to the
-  role's apply hook; a rejected or unparsable file is error-logged with
-  the contract reason and serving continues. The startup topology stays
-  the diff baseline after apply as well as after rejection. The
-  last-seen file digest only suppresses repeat verdicts for unchanged
-  content; it is not the diff baseline.
+* **Reload behavior**: an accepted increment or decrement is logged and
+  passed to the role's apply hook. A successful apply advances
+  `_lwd_diff_baseline` and `_lwd_topology_file_digest` to the candidate.
+  A rejected or unparsable file leaves the realized baseline untouched and
+  serving continues. The file digest suppresses repeat verdicts; it is not
+  the diff baseline. Retirement refusals and apply exceptions also keep the
+  old file digest so rewriting the same candidate retries. While a Cloud
+  retirement is pending, only its target or the original topology is
+  accepted; a third topology is rejected without advancing either value.
 
 ## 3. Phase B: runtime link addition on the control plane (item 3)
 
@@ -371,17 +375,15 @@ is connection-grained:
   registration back, and a cloud that is still loading accrues probe
   failures → cooldown → recovery under the tracker's existing semantics.
 
-The same increment-apply filter was made scene-aware: only
-lwd_cluster filters per instance (`connection.edge_id !=
-instance_id`); edge_share's shared engine must NOT filter — its
-startup `lwd_config.connections` cannot contain the logical edges the
-increment adds (the startup topology remains the diff baseline and never
-advances), so a snapshot-based filter dropped exactly the connections
-the scale-out was supposed to add. The filter is symmetric — the cloud
-side's `cloud_id == instance_id` was already correct — and covers
-every `lwd_cluster` shape; in the full-mesh family both roles watch,
-so an edge sees its own cloud additions through the same instance
-filter.
+The increment-apply filter is scene-aware: only `lwd_cluster` filters per
+instance (`connection.edge_id != instance_id`); edge_share's shared engine
+must NOT filter by its startup `lwd_config.connections`, because that
+immutable startup snapshot cannot contain the logical edges an increment
+adds. The advancing `_lwd_diff_baseline` controls subsequent diffs, not this
+startup connection list. The filter is symmetric — the cloud side's
+`cloud_id == instance_id` was already correct — and covers every
+`lwd_cluster` shape; in the full-mesh family both roles watch, so an edge
+sees its own cloud additions through the same instance filter.
 
 Acceptance: 2-edge 1-cloud lwd_cluster running → grow to 2 clouds →
 launch cloud 1 → each edge's watch fires, the control plane and data
@@ -403,24 +405,30 @@ same way. Probe cooldown already keeps the dead cloud out of probe
 targeting; this closes the preferred=None path that round-robined
 into it.
 
-## 7. Processing order (caller flow, Phase A)
+## 7. Processing order (caller flow)
 
 ```text
 trigger (host comm; the edge engine in edge_share, both roles in
          lwd_cluster)
 → LwdTopology.from_file(path)   # parse + the FULL standard validation
                                   # (scene shape, port uniqueness, count
-                                  # consistency, contiguous ids, link
+                                  # consistency, scene-specific IDs, link
                                   # completeness). Failure: error log, keep
                                   # the old snapshot, serving continues.
-→ diff_topology(startup, new)  # this contract: pure-addition verdict;
-                               # the startup topology is always the baseline
-→ LwdTopologyIncrement | LwdTopologyUpdateRejected
+→ coordinate any pending Cloud retirement
+                               # only its target or original baseline may proceed
+→ diff_topology(realized_baseline, new)
+                               # pure addition, pure removal, or no-op
+→ LwdTopologyIncrement | LwdTopologyDecrement | LwdTopologyUpdateRejected
+→ role apply hook
+→ on success: realized_baseline = new
 ```
 
-Standard validation runs **first**, so count mismatches, id gaps and port
-collisions never reach the diff — they fail at parse with the existing
-messages.
+Standard validation runs **first**, so count mismatches, port collisions and
+ID violations for the selected layout never reach the diff — they fail at
+parse with the existing messages. Host-comm `lwd_cluster` deliberately uses
+sparse-ID validation rather than the contiguous-ID rule used by the other
+layouts.
 
 ## 8. Rules (all must hold to accept)
 
@@ -450,14 +458,14 @@ class LwdTopologyIncrement:
     new_edge_ids: tuple[int, ...]
     new_cloud_ids: tuple[int, ...]
     new_connections: tuple[LwdDPConnection, ...]  # Phase B/C input
-    new_topology: LwdTopology                      # candidate; not installed as the diff baseline
+    new_topology: LwdTopology                      # installed as the baseline after a successful apply
 
 @dataclass(frozen=True)
 class LwdTopologyDecrement:
     removed_edge_ids: tuple[int, ...]              # any sparse IDs in host lwd_cluster
     removed_cloud_ids: tuple[int, ...]
     removed_connections: tuple[LwdDPConnection, ...]  # the retirement input
-    new_topology: LwdTopology                     # the baseline advances to it only after the role hook retires
+    new_topology: LwdTopology                     # installed only after every owned retirement succeeds
 
 @dataclass(frozen=True)
 class LwdTopologyUpdateRejected:
@@ -471,19 +479,31 @@ def diff_topology(old: LwdTopology, new: LwdTopology
 Empty `new_connections` on an accepted verdict = no-op (the file was
 touched but its semantics did not change; the digest fast path catches it).
 
-## 10. Diff-baseline semantics
+## 10. Diff-baseline and retry semantics
 
-* The engine keeps its **startup topology** in `self.lwd_config.topology`;
-  every reload calls `diff_topology(startup_topology, candidate)`.
-* The baseline never advances, including after an increment is fully
-  applied. `new_topology` only carries the candidate's new endpoints and
-  DP sizes to the apply hooks; it is not assigned back to the engine.
-* Re-reading the same grown file therefore produces the same increment
-  again. Runtime registries, `add_link`, worker connection state, data-
-  plane assembly and MQ wiring make that replay idempotent.
-* `_lwd_topology_file_digest` advances solely to deduplicate file-change
-  verdicts. It does not change the diff baseline, and a rejected update
-  never changes the startup topology either.
+* `self.lwd_config.topology` remains the immutable **startup snapshot** for
+  startup-created wiring. It is not the runtime diff baseline. The engine
+  keeps the current realized plan separately in `_lwd_diff_baseline` and
+  calls `diff_topology(_lwd_diff_baseline, candidate)`.
+* A successful increment installs `increment.new_topology` as the new
+  baseline. A successful decrement installs `decrement.new_topology` only
+  after every retirement owned by that role has completed. Thus a later
+  shrink or regrow is compared with the realized plan, not with startup.
+* `_lwd_topology_file_digest` deduplicates file-change verdicts. A
+  deterministic diff rejection records the rejected digest while keeping
+  the realized baseline unchanged; parse failures leave the previous digest
+  untouched so a rewritten file is read again. A retirement refusal or
+  apply exception likewise keeps both baseline and digest at their previous
+  values, making a rewrite of the same candidate a retry, not a false no-op.
+* While a Cloud decrement is pending, a third topology cannot drive an
+  increment or replace the digest. Restoring the original file cancels a
+  pre-destructive retirement; after request/MQ teardown has started, the
+  engine first finishes the stored shrink and then applies the normal
+  increment path to build a fresh connection generation. Already-aborted
+  requests are not resurrected.
+* Runtime registries, `add_link`, worker connection state, data-plane
+  assembly and MQ wiring remain idempotent for explicit hook replays and
+  partial retries; digest dedup is not a substitute for that idempotence.
 
 ## 11. Rejection messages
 
@@ -500,7 +520,10 @@ link added while instances were removed: edge 0 - cloud 2
 link removed without its instance: edge 0 - cloud 0
 link removed: edge 0 - cloud 0
 new link crosses old and new instances: edge 2 - cloud 0
-instance removed: edge(s) [], cloud(s) [1] refused by role=edge (the shrink retirement is not implemented for this role yet); serving continues on the realized plan
+instance removed: cloud(s) [1] not silent yet (kill the member first, wait for a silence sweep, then replace the file again); serving continues on the realized plan
+instance removed: edge(s) [1] still registered (kill the member first, wait ~one beat, then replace the file again); serving continues on the realized plan
+topology retirement in progress; write the pending target or restore the original topology
+topology decrement failed: <retirement exception>; the realized baseline and file digest stay retryable
 ```
 
 ## 12. Tests
@@ -516,14 +539,17 @@ frontend digest stability, and parse-before-diff ordering.
 
 `tests/v1/lwd_control/test_lwd_topology_watch.py` — the shared-edge watch
 chain (detect/apply/replay/refusal/gate/watcher-thread/role-gate), the
-cloud's allowlist+collective_rpc apply, and the lwd_cluster scale-out
-probe registration (string-keyed yaml payloads; the recording planes
-subclass the real control-plane classes because both apply hooks assert
-the plane type). `test_lwd_cloud_health.py` — the rotation's runtime
+cloud's allowlist+collective_rpc apply, kill-first retirement on both roles,
+shrink/regrow, active-request abort, pending-retirement retry and
+third-file rejection, original-file restore, endpoint confirmation counts,
+pre-admission probe abort and stale-completion containment. The recording
+planes subclass the real control-plane classes because both apply hooks
+assert the plane type. `test_lwd_cloud_health.py` — the rotation's runtime
 extension: sorted spread, idempotence, cooldown interplay, the atomic
 swap under a concurrent reader. `test_lwd_edge_probe.py` — the probe
 manager's connection-grained runtime registration: rotation widening,
-first-registration-wins, enabled-by-registration, and silent-cloud
-exclusion/recovery. The probe/health files skip under the
-torch-less lightweight conftest (the full chain needs torch/aiohttp);
-the watch file runs everywhere.
+first-registration-wins, enabled-by-registration, silent-cloud
+exclusion/recovery and cancellation of inflight probes that touch a retired
+connection. `test_lwd_allowlist_shrink.py` verifies that a restarted removed
+edge cannot register and that refusing to remove the last allowlist entry
+does not queue a session eviction.

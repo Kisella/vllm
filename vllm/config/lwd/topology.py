@@ -1115,11 +1115,12 @@ class LwdTopology:
 class LwdTopologyIncrement:
     """A validated pure-addition update for a running Host engine.
 
-    ``new_connections`` are everything Phase B/C must build. The startup
-    topology remains the diff baseline; ``new_topology`` is only candidate
-    data carried with this increment and never advances that baseline. An
-    empty ``new_connections`` is a no-op (the file was touched but its
-    semantics did not change)."""
+    ``new_connections`` are everything Phase B/C must build. After the role
+    apply hook succeeds, the engine advances its realized diff baseline to
+    ``new_topology``; a refusal or exception leaves the baseline unchanged.
+    The immutable startup topology remains available separately for startup
+    wiring. An empty ``new_connections`` is a no-op (the file was touched but
+    its semantics did not change)."""
 
     new_edge_ids: tuple[int, ...]
     new_cloud_ids: tuple[int, ...]
