@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     VLLM_LOGGING_LEVEL: str = "INFO"
     VLLM_LWD_LOG_LEVEL: str = "DISABLE"
     VLLM_LWD_CLOUD_API_KEY: str | None = None
+    VLLM_LWD_INDEX_GUARD: bool = False
     VLLM_LOGGING_PREFIX: str = ""
     VLLM_LOGGING_STREAM: str = "ext://sys.stdout"
     VLLM_LOGGING_CONFIG_PATH: str | None = None
@@ -866,6 +867,11 @@ environment_variables: dict[str, Callable[[], Any]] = {
     # Bearer token for the LWD cloud gateway. None (unset) means the edge
     # sends no Authorization header.
     "VLLM_LWD_CLOUD_API_KEY": lambda: os.getenv("VLLM_LWD_CLOUD_API_KEY"),
+    # Debug aid: bounds-guard the device index ops of an LWD step so an
+    # out-of-range index raises at its call instead of as a device assert at
+    # the next host synchronisation. Default: off; every guarded call costs
+    # one device synchronisation.
+    "VLLM_LWD_INDEX_GUARD": lambda: os.getenv("VLLM_LWD_INDEX_GUARD", "0") == "1",
     # this is used for configuring the default logging stream
     "VLLM_LOGGING_STREAM": lambda: os.getenv("VLLM_LOGGING_STREAM", "ext://sys.stdout"),
     # if set, VLLM_LOGGING_PREFIX will be prepended to all log messages
@@ -2403,6 +2409,8 @@ def compile_factors() -> dict[str, object]:
         "VLLM_DO_NOT_TRACK",
         "VLLM_LOGGING_LEVEL",
         "VLLM_LWD_LOG_LEVEL",
+        # Debug switch: changes diagnostics only, never the compiled graph.
+        "VLLM_LWD_INDEX_GUARD",
         "VLLM_LOGGING_PREFIX",
         "VLLM_LOGGING_STREAM",
         "VLLM_LOGGING_CONFIG_PATH",
