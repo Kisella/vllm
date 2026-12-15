@@ -120,6 +120,7 @@ LwdConnectionId(edge_id, cloud_id, dp_idx)
 - **`instance_links` 改为可选。** 未配置时，对所有场景都按现有 `edges × clouds` 自动派生全互联；显式配置时完全使用配置值，不自动补链。生成或读取后的规范化连接表继续供候选展开、ZMQ、HCCL 和拓扑 digest 使用。
 - 云监听地址为 `listen_host:coord_port`；边访问地址为 `coord_url`。
 - `coord_url` 未配置时默认由 `http(s)://dp.addr:coord_port` 派生；NAT、DNS、代理或不同地址族场景显式配置 `coord_url`。
+- 边侧可选配置 `coordination.source_ip` 显式指定 coordination HTTP 的 TCP 源地址；省略时内核按去往 `coord_url` 的路由自动选源。显式值必须在拓扑解析期通过 IP 语法校验，并在边侧引擎启动期通过本机 UDP bind 校验；只作用于 HTTP 协调面，ZMQ 控制面与数据面不受影响。
 - 有网关时，多个 DP 可以共享同一个 `coord_url`，其外部端口可以与各 DP 的 `coord_port` 不同。网关必须按 `cloud_id/dp_idx` 请求头确定性转发到对应 DP 的后端地址，不能随机或轮询选择后端。
 
 建议字段：
@@ -174,6 +175,7 @@ edges:
       placement_only: false
       tenant_key_file: /etc/lwd/tenant.key
       consumer_id: consumer-a
+      source_ip: 10.0.0.1
       probe_timeout: 25.0
       enforce_mm_abi_match: true
     dp:
