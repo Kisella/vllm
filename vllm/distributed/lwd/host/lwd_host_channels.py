@@ -134,7 +134,7 @@ class LwdHostLinkPlan:
     down_block_mb: int
     qos: LwdQosDataPlane
     sidecar: bool
-    backend: str = "uct"
+    backend: Literal["uct", "ucp"] = "uct"
 
 
 def lwd_data_plane_comm() -> str:
