@@ -53,7 +53,8 @@ flowchart LR
 | --- | --- | --- |
 | TP | `[2, 3]`, `[4, 5]` | one row of the grid, per PCP rank |
 | PCP | `[2, 4]`, `[3, 5]` | one column of the grid, per TP position; `rank_in_group` is the PCP rank |
-| DP, Engram DP | by grid position across the DPs | unchanged: same `(pcp, tp)` position of every DP |
+| DP | by grid position across the DPs | unchanged: same `(pcp, tp)` position of every DP |
+| Engram DP | `[2, 4]`, `[3, 5]`; the same positions of the co-located DPs join | new: the DP replicas and PCP ranks of one TP position on one host, which map one host table |
 | EP, MC2 | every rank of the instance | unchanged: experts sharded over dp x pcp x tp |
 | UP, DOWN | `[0, 2]` | the first rank of each side (`cloud_leader_rank`), the `(PCP 0, TP 0)` rank |
 
@@ -133,7 +134,9 @@ The draft's inputs are the target's prompt embeddings shifted by one row, plus t
 - **Hash routing gate.** `LWD Hash routing requires DP=PCP=DCP=1` becomes `DP=DCP=1`.
 - **Embedding length.** The LWD model state embeds outside the forward context; it publishes the common padded length the way the native Ascend state does (`publish_embedding_num_tokens_padded`), so a model with PCP x TP vocabulary sharding exchanges the batch's rows rather than the whole static capacity.
 
-The prompt tail lookup of the Engram path (`LwdEmbedLookup`) reduces its finding over the TP group and then over the PCP group: with the PCP x TP vocabulary sharding one TP group holds only part of the vocabulary, and an id found by none of its ranks would leave a window cell empty. What stays open for V4.1 is the Engram DP group of the device data plane, which has no PCP axis: every PCP rank of a TP position keeps its own copy of the host table, which costs memory and no correctness.
+The prompt tail lookup of the Engram path (`LwdEmbedLookup`) reduces its finding over the TP group and then over the PCP group: with the PCP x TP vocabulary sharding one TP group holds only part of the vocabulary, and an id found by none of its ranks would leave a window cell empty.
+
+The Engram group of the device data plane takes the PCP ranks as well: the DP replicas and PCP ranks of one TP position that share a host map one host table, as they do natively under host comm, instead of one table per PCP rank. On the device data plane the cloud passes `--engram-config '{"cpu_offload":true,"dp_shared_memory":true}'` whenever it runs PCP: the LWD config check runs before Ascend resolves its default, which leaves sharing off at one DP, and it rejects a launch without the flag.
 
 ## Alternatives considered
 
@@ -146,11 +149,11 @@ The prompt tail lookup of the Engram path (`LwdEmbedLookup`) reduces its finding
 
 **PCP=1 is unchanged by construction**: the PCP groups are the previous singletons, the endpoint is `ranks[0]` as the single-edge case already produced, the PCP buffers are not allocated, `prepare_inputs_embeds` takes its previous branch, the sampling guard reduces to `TP rank 0`, the speculator finds no draft batch to follow, and the Ascend fan-out is the previous single TP broadcast.
 
-**Costs under PCP**: one more `max_num_tokens x hidden` buffer per cloud rank (`global_prompt_embeds`, PCP only) plus two small hash-context buffers and one Engram hash buffer on Ascend; a gather and a masked select of the local rows per step, and one more small all-reduce per prompt tail lookup on Ascend; the UP window delivered to every PCP rank; UP and DOWN handled by one rank per DP.
+**Costs under PCP**: one more `max_num_tokens x hidden` buffer per cloud rank (`global_prompt_embeds`, PCP only) plus two small hash-context buffers and one Engram hash buffer on Ascend; a gather and a masked select of the local rows per step, and one more small all-reduce per prompt tail lookup on Ascend; the UP window delivered to every PCP rank; UP and DOWN handled by one rank per DP. The host Engram table stays at one per host: the PCP ranks of a TP position share it with the DP replicas.
 
 **Risks** (from the assessment): the mapping seams (window rows, gather index, hash context, draft overlay) fail silently as wrong numbers rather than errors, which is what the unit tests below pin and what the parity check on hardware has to confirm; host comm builds its PCP groups natively and is only covered by the endpoint and fan-out unit tests; multi-DP clouds with PCP rely on the position-built DP and EP groups.
 
-**Verification so far**: CPU unit tests with a real `PCPManager` partition (head/tail chunks, continued prefill, a decode row and graph padding in one batch; the two Ascend fan-out hops; the host endpoint rank; the hash context gather; the Engram hash gather, rank-local hash inputs and tail lookup; the topology and group rules). Not run yet: anything that needs an NPU (HCCL broadcast over the PCP group, PCP x TP embedding exchange, MTP x PCP end to end, V4.1 with PCP end to end and its PCP=1 regression, the PCP=1 regression on 910B/C) and multi-process runs of `_lwd_initialize_model_parallel`.
+**Verification so far**: CPU unit tests with a real `PCPManager` partition (head/tail chunks, continued prefill, a decode row and graph padding in one batch; the two Ascend fan-out hops; the host endpoint rank; the hash context gather; the Engram hash gather, rank-local hash inputs and tail lookup; the topology and group rules). Not run yet: anything that needs an NPU (HCCL broadcast over the PCP group, PCP x TP embedding exchange, MTP x PCP end to end, V4.1 with PCP end to end and its PCP=1 regression, an Engram group with PCP ranks, the PCP=1 regression on 910B/C) and multi-process runs of `_lwd_initialize_model_parallel`.
 
 ## Rollout
 
@@ -159,6 +162,7 @@ vllm, in this order so that every commit but the last is a no-op at PCP=1 and th
 1. topology field, `[pcp, tp]` grid, PCP groups, leader endpoint, config checks;
 2. the input chain: global plan, prompt-row scatter, `local_gather_idx`, `pcp_layout`;
 3. sampling guard and the MTP mixin;
-4. scope checks replacing G2.
+4. scope checks replacing G2;
+5. the PCP ranks of a TP position in the Engram group, with the shared-table requirement of the config check covering them.
 
 vllm-ascend, in any order after the vllm input chain is agreed: the host endpoint rank, the UP fan-out, the hash gate and context gather with the embedding length publication. The Engram inputs (hash gather, rank-local hash rows, tail lookup over PCP) precede the lifting of vllm's Engram rule.

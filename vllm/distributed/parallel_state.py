@@ -2561,14 +2561,15 @@ def _lwd_initialize_model_parallel(
         backend,
         group_name="dp",
     )
-    # The Engram group is the host-local part of the DP group: co-located
-    # replicas map one host table instead of one each, which keeps the
-    # driver's pinned pool from holding a copy per replica. One replica per
-    # host has nothing to share, so the table is split by TP alone and no
-    # group is built -- an absent group is how the native path below
-    # `engram_dp_size > 1` says that, and the readers rely on it: a lookup
-    # takes the gathering path whenever the group exists, where it needs the
-    # DP token metadata that vLLM only publishes above one DP replica.
+    # The Engram group joins the ranks of one host that share a TP position,
+    # its DP replicas and PCP ranks: they map one host table instead of one
+    # each, which keeps the driver's pinned pool from holding a copy per
+    # rank. One rank per host and position has nothing to share, so the table
+    # is split by TP alone and no group is built -- an absent group is how the
+    # native path below `engram_dp_size > 1` says that, and the readers rely on
+    # it: a lookup takes the gathering path whenever the group exists, where it
+    # needs the DP token metadata that vLLM only publishes above one DP
+    # replica.
     #
     # The decision reads the whole topology rather than this rank's own
     # group: group creation is a world collective, so one side finding its

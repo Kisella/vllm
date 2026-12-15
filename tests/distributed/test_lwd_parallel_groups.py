@@ -259,11 +259,77 @@ def test_pcp_keeps_co_located_dp_groups_by_grid_position() -> None:
     # DP groups still pair the same (pcp, tp) position of every DP, which is
     # what the native DP groups of a DP x PCP x TP layout hold.
     assert spec.dp_groups == ((0,), (1, 5), (2, 6), (3, 7), (4, 8))
-    assert spec.engram_dp_groups == ((0,), (1, 5), (2, 6), (3, 7), (4, 8))
+    # The Engram groups add the PCP ranks: every rank at one TP position
+    # holds the same shard of the table and maps the one host copy.
+    assert spec.engram_dp_groups == ((0,), (1, 3, 5, 7), (2, 4, 6, 8))
     assert spec.channel_endpoints == (
         LwdChannelEndpoints(LwdConnectionId(0, 0, 0), 0, 1),
         LwdChannelEndpoints(LwdConnectionId(0, 0, 1), 0, 5),
     )
+
+
+def test_pcp_ranks_of_one_tp_position_share_one_engram_table() -> None:
+    """One cloud DP on a tp=2 x pcp=2 grid: the two PCP ranks of a TP position
+    hold the same shard, so they map one host table instead of one each."""
+    spec = LwdParallelGroupsSpec.from_topology(
+        _topology(
+            "lwd_cluster",
+            [_instance(0, [[0]], cloud=False)],
+            [_with_pcp(_instance(0, [[1, 2, 3, 4]], cloud=True), 2)],
+            [(0, 0)],
+        )
+    )
+
+    assert spec.engram_dp_groups == ((0,), (1, 3), (2, 4))
+    assert spec.engram_dp_group_of(4) == (2, 4)
+
+
+def test_engram_groups_stay_per_grid_position_without_pcp() -> None:
+    """At PCP=1 the groups are the ones every host had before: the DP replicas
+    of one grid position, and singletons on a host with one DP."""
+    two_replicas = LwdParallelGroupsSpec.from_topology(
+        _topology(
+            "lwd_cluster",
+            [_instance(0, [[0], [0]], cloud=False)],
+            [_instance(0, [[1, 2, 3, 4], [5, 6, 7, 8]], cloud=True)],
+            [(0, 0)],
+        )
+    )
+    one_replica = LwdParallelGroupsSpec.from_topology(
+        _topology(
+            "lwd_cluster",
+            [_instance(0, [[0]], cloud=False)],
+            [_instance(0, [[1, 2]], cloud=True)],
+            [(0, 0)],
+        )
+    )
+
+    assert two_replicas.engram_dp_groups == (
+        (0,),
+        (1, 5),
+        (2, 6),
+        (3, 7),
+        (4, 8),
+    )
+    assert one_replica.engram_dp_groups == ((0,), (1,), (2,))
+
+
+def test_pcp_engram_groups_do_not_cross_hosts() -> None:
+    """Replicas on different hosts cannot share memory: each host keeps groups
+    of its own, holding its PCP ranks only."""
+    cloud = _with_pcp(_instance(0, [[1, 2, 3, 4], [5, 6, 7, 8]], cloud=True), 2)
+    cloud["dp"][1]["addr"] = "10.1.0.2"
+
+    spec = LwdParallelGroupsSpec.from_topology(
+        _topology(
+            "lwd_cluster",
+            [_instance(0, [[0], [0]], cloud=False)],
+            [cloud],
+            [(0, 0)],
+        )
+    )
+
+    assert spec.engram_dp_groups == ((0,), (1, 3), (2, 4), (5, 7), (6, 8))
 
 
 def test_every_edge_connection_lands_on_the_cloud_leader() -> None:
@@ -440,6 +506,32 @@ def test_config_check_compares_a_cloud_launch_with_its_own_pcp_size() -> None:
     lwd_check_parallel_config(launch(1, pcp=1, tp=2))
     with pytest.raises(ValueError, match="tensor parallel size 1 != 2 TP ranks per DP"):
         lwd_check_parallel_config(launch(1, pcp=1, tp=1))
+
+
+def test_pcp_cloud_with_engram_layers_needs_the_shared_table() -> None:
+    """The check runs before Ascend resolves its default, which leaves sharing
+    off at one DP: with the PCP ranks of a TP position in one Engram group the
+    cloud is rejected until the flag is passed. Without PCP the group is a
+    singleton and nothing is required."""
+    model_config = SimpleNamespace(
+        architecture="DeepseekV41ForCausalLM",
+        hf_text_config=SimpleNamespace(engram_layer_ids=[1]),
+    )
+    config = _pcp_device_config("cloud", topology_pcp=2)
+    config.model_config = model_config
+    with pytest.raises(
+        ValueError, match="2 ranks of cloud instance 0 share a host at one"
+    ):
+        lwd_check_parallel_config(config)
+
+    config.engram_config = SimpleNamespace(
+        dp_shared_memory=True, embedding_across_dp=False
+    )
+    lwd_check_parallel_config(config)
+
+    without_pcp = _pcp_device_config("cloud", topology_pcp=1)
+    without_pcp.model_config = model_config
+    lwd_check_parallel_config(without_pcp)
 
 
 @pytest.mark.parametrize(
