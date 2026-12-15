@@ -332,9 +332,11 @@ def test_qwen35_builder_reuses_native_multimodal_surface_without_decoder(
         for marker in ("layers", "norm", "hc_head", "mtp", "mamba")
     )
     token_ids = torch.tensor([1, 3])
-    assert torch.equal(
+    # The tables are not loaded yet and may hold NaN: compare NaN-aware.
+    torch.testing.assert_close(
         model.embed_input_ids(token_ids),
         model.language_model.model.embed_tokens(token_ids),
+        equal_nan=True,
     )
 
 
@@ -391,9 +393,11 @@ def test_glm5next_builder_reuses_native_multimodal_surface_without_decoder(
         for marker in ("layers", "norm", "mtp", "mamba", "moe")
     )
     token_ids = torch.tensor([1, 3])
-    assert torch.equal(
+    # The tables are not loaded yet and may hold NaN: compare NaN-aware.
+    torch.testing.assert_close(
         model.embed_input_ids(token_ids),
         model.language_model.model.embed_tokens(token_ids),
+        equal_nan=True,
     )
 
     image_embeds = torch.randn(2, 4, dtype=model.visual.dtype)

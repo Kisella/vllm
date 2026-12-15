@@ -14,13 +14,12 @@ from typing import Any
 
 import pytest
 import torch
-from transformers import DeepseekV2Config
+from transformers import DeepseekV2Config, Qwen3_5MoeTextConfig
 from transformers import Qwen3Config as Qwen3TextConfig
 from transformers.models.qwen3_vl.configuration_qwen3_vl import (
     Qwen3VLConfig,
     Qwen3VLVisionConfig,
 )
-from vllm.transformers_utils.configs.qwen3_5_moe import Qwen3_5MoeTextConfig
 
 from vllm.config import VllmConfig, set_current_vllm_config
 from vllm.model_executor.models.deepseek_v2 import DeepseekV2Model
@@ -174,7 +173,7 @@ def test_lwd_cloud_budget_is_empty_without_building_the_processor(
 
     vllm_config = VllmConfig()
     vllm_config.lwd_config = _lwd_config("cloud")
-    budget = MultiModalBudget(vllm_config)
+    budget = MultiModalBudget(vllm_config, MultiModalRegistry())
 
     assert budget.cache is None
     assert budget.encoder_compute_budget == 0
