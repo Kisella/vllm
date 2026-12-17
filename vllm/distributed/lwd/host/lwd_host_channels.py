@@ -851,7 +851,11 @@ def lwd_host_has_listener(dp_idx: int) -> bool:
 
 
 def _io(
-    edge_id: int, cloud_id: int, dp_idx: int, channel: LwdChannelType, op: str
+    edge_id: LwdHostIdentity,
+    cloud_id: LwdHostIdentity,
+    dp_idx: int,
+    channel: LwdChannelType,
+    op: str,
 ) -> LwdBaseUcxChannelIo:
     key = (edge_id, cloud_id, dp_idx, channel, op)
     try:
@@ -946,8 +950,8 @@ def lwd_get_host_io(
     channel: LwdChannelType,
     dp_idx: int = 0,
     op: str = "send",
-    edge_id: int | None = None,
-    cloud_id: int | None = None,
+    edge_id: LwdHostIdentity | None = None,
+    cloud_id: LwdHostIdentity | None = None,
 ) -> LwdBaseUcxChannelIo:
     """The queue factory's lookup. Single-connection callers omit the
     instance ids; the (edge, cloud) pair disambiguates multi-instance
@@ -959,6 +963,7 @@ def lwd_get_host_io(
                 "connections exist; pass edge_id/cloud_id"
             )
         ((edge_id, cloud_id),) = {(e, c) for e, c, _d, _ch, _op in _UCX_IOS}
+    assert edge_id is not None and cloud_id is not None
     return _io(edge_id, cloud_id, dp_idx, channel, op)
 
 
