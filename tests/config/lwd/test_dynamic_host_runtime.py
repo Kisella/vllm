@@ -106,7 +106,7 @@ def _load_host_channels() -> types.SimpleNamespace:
         package.__path__ = []
         sys.modules[package_name] = package
     hook_module = types.ModuleType(hook_name)
-    hook_module.register_cloud_restart_hook = lambda hook: None
+    hook_module.register_cloud_restart_hook = lambda hook: None  # type: ignore[attr-defined]
     sys.modules[hook_name] = hook_module
     namespace = host.__dict__
     namespace.update(
@@ -154,7 +154,7 @@ def _load_host_channels() -> types.SimpleNamespace:
         }
     )
     exec(compile(module, str(SOURCE), "exec"), namespace)
-    return host
+    return host  # type: ignore[return-value]
 
 
 @pytest.fixture
@@ -474,9 +474,12 @@ def test_connection_reset_recovers_sequence_and_failure_state() -> None:
             pass
 
     queues: list[_Queue] = []
-    scope["_queue_factory"] = lambda connection, channel, op: (
-        queues.append(_Queue()) or queues[-1]
-    )
+
+    def next_queue(connection, channel, op) -> _Queue:
+        queues.append(_Queue())
+        return queues[-1]
+
+    scope["_queue_factory"] = next_queue
     plane = scope["LwdDataPlane"]()
     connection = LwdConnectionId("edge-a", "cloud-a", 0)
     request = types.SimpleNamespace(
