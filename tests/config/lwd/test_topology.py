@@ -688,6 +688,22 @@ def test_probe_poll_budget_yaml_config() -> None:
         LwdTopology.from_dict(raw)
 
 
+def test_coordination_source_ip_syntax() -> None:
+    raw = cloud_reuse(1)
+    coordination = raw["clouds"][0]["coordination"]
+    coordination["source_ip"] = "10.1.0.1"
+    parsed = LwdTopology.from_dict(raw)
+    assert parsed.clouds[0].coordination.source_ip == "10.1.0.1"
+    coordination["source_ip"] = None
+    assert LwdTopology.from_dict(raw).clouds[0].coordination.source_ip is None
+    coordination["source_ip"] = "not-an-ip"
+    with pytest.raises(ValueError, match="not a valid IP address"):
+        LwdTopology.from_dict(raw)
+    coordination["source_ip"] = "0.0.0.0"
+    with pytest.raises(ValueError, match="unicast endpoint IP"):
+        LwdTopology.from_dict(raw)
+
+
 def test_explicit_gateway_coord_url_and_ipv6_derivation() -> None:
     raw = topology_payload("s1_pair_1dp.yaml")
     dp = raw["clouds"][0]["dp"][0]

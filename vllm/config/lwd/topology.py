@@ -64,6 +64,20 @@ def _reject_legacy_coordination_fields(raw: Any) -> Any:
     return raw
 
 
+def _validate_source_ip(value: str | None) -> str | None:
+    if value is None:
+        return value
+    try:
+        address = ip_address(value)
+    except ValueError as exc:
+        raise ValueError(
+            f"[LWD] coordination.source_ip {value!r} is not a valid IP address"
+        ) from exc
+    if address.is_unspecified or address.is_multicast:
+        raise ValueError("[LWD] coordination.source_ip must be a unicast endpoint IP")
+    return value
+
+
 def _validate_coord_url(value: str, coord_port: int | None) -> None:
     if any(char.isspace() for char in value):
         raise ValueError("[LWD] coord_url must not contain whitespace")
@@ -338,6 +352,10 @@ class LwdCoordination:
     placement_only: StrictBool = False
     tenant_key_file: LwdString | None = None
     consumer_id: LwdString | None = None
+    source_ip: Annotated[LwdString | None, AfterValidator(_validate_source_ip)] = None
+    """Local IP the edge binds its coordination HTTP connections to; the OS
+    route decides it when omitted. The edge engine refuses to start when the
+    address is not assigned to any local interface."""
     # Cloud-side fields
     listen_host: LwdString = "0.0.0.0"
     probe_poll_budget: Annotated[int, Field(strict=True, gt=0)] = 32
