@@ -103,7 +103,6 @@ tests/v1/lwd_control/test_lwd_control_plane_add_link.py  # LWD fast-lane UT; no 
 tests/v1/lwd_control/test_lwd_edge_cloud_adoption.py  # LWD fast-lane UT; no Buildkite job collects this path
 tests/v1/lwd_control/test_lwd_edge_hello_reregister.py  # LWD fast-lane UT; no Buildkite job collects this path
 tests/v1/lwd_control/test_lwd_handshake_allow_edge.py  # LWD fast-lane UT; no Buildkite job collects this path
-tests/v1/lwd_control/test_lwd_heartbeat.py  # LWD fast-lane UT; no Buildkite job collects this path
 tests/v1/lwd_control/test_lwd_liveness.py  # LWD fast-lane UT; no Buildkite job collects this path
 tests/v1/lwd_control/test_lwd_topology_watch.py  # LWD fast-lane UT; no Buildkite job collects this path
 tests/v1/lwd_control/test_lwd_transfer_containment.py  # LWD fast-lane UT; no Buildkite job collects this path
