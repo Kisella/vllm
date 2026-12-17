@@ -11,37 +11,56 @@
 
 ## 配置
 
-以下片段仅展示本模式相关字段，其余 deployment、rank、数据面字段不变：
+以下片段展示本模式相关字段在节点 YAML（方案 B 动态部署结构：顶层 `name/coordination/dp` 平铺、无实例清单）中的写法；静态部署保持 `edges[]/clouds[]` 结构，`gateway/coordination` 字段语义不变：
 
 ```yaml
+# 边侧节点
+deployment:
+  scene: lwd_cluster
+  dynamic_membership: true
+  data_plane_comm: host
+  data_plane_host:
+    deployment: in_process
+
+name: edge-xxx
+
+discovery:
+  cloud_cidrs: [10.30.0.0/24]
+  coord_ports: [18000, 18001]
+
 gateway:
   enabled: true
   url: https://gateway.example.com/cloud-a/v1/chat/completions
   connect_timeout: 10.0
 
-edges:
-  - id: 0
-    coordination:
-      enabled: true
-      tenant_key_file: /etc/lwd/tenant.key
-      placement_only: false
-      source_ip: 10.0.0.1
-      probe_timeout: 25.0
-    dp:
-      - {dp_idx: 0, addr: 10.0.0.1, ranks: [0]}
+coordination:
+  enabled: true
+  tenant_key_file: /etc/lwd/tenant.key
+  consumer_id: enterprise-a  # 可选
+  source_ip: 10.0.0.31       # 本节点 coordination HTTP 出流量的源 IP（可选）
 
-clouds:
-  - id: 0
-    coordination:
-      enabled: true
-      listen_host: 0.0.0.0
-      probe_timeout: 25.0
-    dp:
-      - dp_idx: 0
-        addr: 10.1.0.1
-        ranks: [1, 2, 3, 4, 5, 6, 7, 8]
-        ctrl_port: 5550
-        coord_port: 8100
+dp:
+  - {dp_idx: 0, addr: 10.10.0.31}
+
+# 云侧节点
+deployment:
+  scene: lwd_cluster
+  dynamic_membership: true
+  data_plane_comm: host
+  data_plane_host:
+    deployment: in_process
+
+name: cloud-a
+
+gateway:
+  enabled: true              # 云侧只开 enabled；url 是边侧字段，云侧省略
+
+coordination:
+  enabled: true
+  listen_host: 0.0.0.0
+
+dp:
+  - {dp_idx: 0, addr: 10.30.0.23, coord_port: 18000, ctrl_port: 18100, data_port: 18200}
 ```
 
 约束：
