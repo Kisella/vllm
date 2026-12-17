@@ -165,7 +165,7 @@ else:
 
 ### 4.2 配置示例
 
-以下片段只展示协调面字段，rank 等其他必填字段沿用现有拓扑：
+以下片段只展示协调面字段（静态部署保持 `edges[]/clouds[]` 结构，直连协调暂无动态形态；示例为 host 数据面，host 模式不写 `ranks`）：
 
 ```yaml
 # source_ip 是机器本地字段：不能放进共享锚点，逐实例按本机地址配置
@@ -173,64 +173,35 @@ edges:
   - id: 0
     coordination:
       enabled: true
-      placement_only: false
       tenant_key_file: /etc/lwd/tenant.key
       consumer_id: consumer-a
       source_ip: 10.0.0.1
-      probe_timeout: 25.0
-      enforce_mm_abi_match: true
     dp:
-      - {dp_idx: 0, addr: 10.0.0.1, ranks: [0]}
-      - {dp_idx: 1, addr: 10.0.0.1, ranks: [0]}
+      - {dp_idx: 0, addr: 10.0.0.1}
+      - {dp_idx: 1, addr: 10.0.0.1}
   - id: 1
     coordination:
       enabled: true
-      placement_only: false
       tenant_key_file: /etc/lwd/tenant.key
       consumer_id: consumer-a
       source_ip: 10.0.0.2
-      probe_timeout: 25.0
-      enforce_mm_abi_match: true
     dp:
-      - {dp_idx: 0, addr: 10.0.0.2, ranks: [1]}
-      - {dp_idx: 1, addr: 10.0.0.2, ranks: [1]}
+      - {dp_idx: 0, addr: 10.0.0.2}
+      - {dp_idx: 1, addr: 10.0.0.2}
 
 clouds:
   - id: 0
     coordination: &cloud_coord
       enabled: true
       listen_host: 0.0.0.0
-      probe_poll_budget: 32
-      probe_timeout: 25.0
-      enforce_mm_abi_match: true
     dp:
-      - dp_idx: 0
-        addr: 10.1.0.1
-        ctrl_port: 5550
-        coord_port: 8100
-        coord_url: http://10.1.0.1:8100
-        ranks: [2, 3, 4, 5]
-      - dp_idx: 1
-        addr: 10.1.0.1
-        ctrl_port: 5551
-        coord_port: 8101
-        coord_url: http://10.1.0.1:8101
-        ranks: [6, 7, 8, 9]
+      - {dp_idx: 0, addr: 10.1.0.1, ctrl_port: 5550, coord_port: 8100, data_port: 5560}
+      - {dp_idx: 1, addr: 10.1.0.1, ctrl_port: 5551, coord_port: 8101, data_port: 5561}
   - id: 1
     coordination: *cloud_coord
     dp:
-      - dp_idx: 0
-        addr: 10.1.0.2
-        ctrl_port: 5550
-        coord_port: 8100
-        coord_url: http://10.1.0.2:8100
-        ranks: [10, 11, 12, 13]
-      - dp_idx: 1
-        addr: 10.1.0.2
-        ctrl_port: 5551
-        coord_port: 8101
-        coord_url: http://10.1.0.2:8101
-        ranks: [14, 15, 16, 17]
+      - {dp_idx: 0, addr: 10.1.0.2, ctrl_port: 5550, coord_port: 8100, data_port: 5560}
+      - {dp_idx: 1, addr: 10.1.0.2, ctrl_port: 5551, coord_port: 8101, data_port: 5561}
 
 # lwd_cluster 未配置 instance_links：
 # 自动派生 edge0/1 × cloud0/1 的四条全互联实例连接。
