@@ -298,6 +298,7 @@ class LwdBaseUcxChannelIo:
         future: Any,
         *,
         post_h2d: Any = None,
+        wire_event: threading.Event | None = None,
     ) -> None:
         tag = seqno if seqno is not None else _NO_SEQNO_TAG
         if self._tr_submit_recv:
@@ -314,7 +315,9 @@ class LwdBaseUcxChannelIo:
                 else 0,  # symbolic-meta-ok: log-only size
                 req.stage_segments is not None,
             )
-        self._ch.recv(tag, cb=self._recv_cb(buffer, aux_buffer, future, req, post_h2d))
+        self._ch.recv(
+            tag, cb=self._recv_cb(buffer, aux_buffer, future, req, post_h2d, wire_event)
+        )
 
     def _sync_skip_peer_session(self) -> None:
         """Drop old-session dedup entries; caller holds ``_skip_lock``."""
@@ -528,11 +531,14 @@ class LwdBaseUcxChannelIo:
         future: Any,
         req: Any,
         post_h2d: Any = None,
+        wire_event: threading.Event | None = None,
     ) -> Callable[[Any], None]:
         stream = self._stream
         tag_str = self.tag
 
         def cb(op) -> None:  # noqa: ANN001 - LwdUcxOp (lib IO thread)
+            if wire_event is not None:
+                wire_event.set()
             if self._device_index is not None:
                 torch.accelerator.set_device_index(self._device_index)
             if lwd_observability.enabled:
