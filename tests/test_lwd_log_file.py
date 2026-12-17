@@ -204,8 +204,8 @@ def test_file_holds_lwd_and_vllm_warnings_only(tmp_path: Path) -> None:
     sink = LwdLogFileSink(_spec(tmp_path), is_owner=True)
     assert sink.start()
     vllm_logger = logging.getLogger("vllm")
-    lwd_logger = logging.getLogger("vllm.lwd")
-    lwd_file_logger = logging.getLogger("vllm.lwd.file")
+    lwd_logger = logging.getLogger("lwd")
+    lwd_file_logger = logging.getLogger("lwd.file")
     handlers = [
         LwdLogFileHandler(sink, log_file.LWD_FILE_LEVEL, _LWD_FORMAT),
         LwdLogFileHandler(sink, log_file.VLLM_FILE_LEVEL, _VLLM_FORMAT),

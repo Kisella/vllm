@@ -705,6 +705,9 @@ class LwdLogFileHandler(logging.Handler):
         self.setFormatter(LwdLogFileFormatter(fmt))
 
     def emit(self, record: logging.LogRecord) -> None:
+        if getattr(record, "_lwd_log_file_emitted", False):
+            return
+        record._lwd_log_file_emitted = True
         try:
             self._sink.write_line(self.format(record), record.levelno)
         except Exception:
@@ -790,7 +793,10 @@ def configure_lwd_log_file(lwd_config: "LwdConfig | None", process_kind: str) ->
     _sink = sink
     from vllm.logger import _FORMAT as vllm_console_format
     from vllm.lwd_logger import _FORMAT as lwd_console_format
-    from vllm.lwd_logger import attach_lwd_log_file_handlers
+    from vllm.lwd_logger import (
+        attach_lwd_log_file_handler,
+        attach_lwd_log_file_handlers,
+    )
 
     # Each handler formats with the layout of the logger it serves, so a line in
     # the file matches the line the console printed.
@@ -798,6 +804,17 @@ def configure_lwd_log_file(lwd_config: "LwdConfig | None", process_kind: str) ->
         LwdLogFileHandler(sink, LWD_FILE_LEVEL, lwd_console_format),
         LwdLogFileHandler(sink, VLLM_FILE_LEVEL, vllm_console_format),
         LwdLogFileHandler(sink, LWD_FILE_LOGGER_LEVEL, lwd_console_format),
+    )
+    # Native loggers outside vLLM, including vLLM-Ascend and third-party
+    # libraries, keep their own levels; their WARNING/ERROR records also land
+    # in the single file whenever their own level lets them through.
+    attach_lwd_log_file_handler(
+        "vllm_ascend",
+        LwdLogFileHandler(sink, VLLM_FILE_LEVEL, vllm_console_format),
+    )
+    attach_lwd_log_file_handler(
+        "root",
+        LwdLogFileHandler(sink, VLLM_FILE_LEVEL, vllm_console_format),
     )
     atexit.register(shutdown_lwd_log_file)
 
