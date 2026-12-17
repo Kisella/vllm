@@ -35,6 +35,10 @@ from typing import Any
 
 import torch
 
+from vllm.logger import init_logger
+
+logger = init_logger(__name__)
+
 _LWD_INDEX_GUARD_ENV = "VLLM_LWD_INDEX_GUARD"
 _INT_INDEX_DTYPES = (torch.int8, torch.int16, torch.int32, torch.int64)
 _CALLER_FRAMES = 8
@@ -49,6 +53,9 @@ _guard_mode = ""
 _probe_states: dict[Any, torch.Tensor] = {}
 # Last observed Python call site per probe op, reported when the flush fires.
 _probe_callers: dict[int, str] = {}
+# Number of guarded calls so far, and whether the first flush was announced.
+_probe_calls = 0
+_probe_flush_announced = False
 
 
 def lwd_index_guard_requested() -> bool:
@@ -67,6 +74,10 @@ def install_lwd_index_guard() -> None:
         # Only the four writer/reader ops are wrapped: ``__getitem__`` and
         # ``__setitem__`` stay untouched so ``torch.compile`` keeps working and
         # the probe cannot change which code paths run.
+        logger.info(
+            "[LWD] index probe installed: ops=%s, one read-back per step",
+            ",".join(_PROBE_OP_IDS),
+        )
         for op_id, name in enumerate(_PROBE_OP_IDS):
             _lwd_patch(torch.Tensor, name, _lwd_probe_checker(op_id), method=True)
         _lwd_patch(torch, "index_select", _lwd_probe_checker(0), method=False)
@@ -87,6 +98,13 @@ def lwd_flush_index_probe() -> None:
     """
     if _guard_mode != _PROBE_MODE or not _probe_states:
         return
+    global _probe_flush_announced
+    if not _probe_flush_announced:
+        _probe_flush_announced = True
+        logger.info(
+            "[LWD] index probe: first read-back after %d guarded calls",
+            _probe_calls,
+        )
     for state in _probe_states.values():
         op_id, dim, bound, worst = (int(value) for value in state.tolist())
         if op_id < 0:
@@ -126,6 +144,8 @@ def _lwd_probe_checker(op_id: int) -> Callable[..., None]:
         bound = int(target.shape[dim])
         if bound <= 0:
             return
+        global _probe_calls
+        _probe_calls += 1
         _probe_callers[op_id] = _lwd_quick_callers()
         _lwd_probe_record(op_id, dim, bound, index)
 
