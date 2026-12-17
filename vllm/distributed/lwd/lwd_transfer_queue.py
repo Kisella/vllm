@@ -219,6 +219,15 @@ class LwdBaseTransferQueue:
         self._finalize_many(finalized)
         return finalized
 
+    def inflight_wire_events(self) -> list[tuple[int | None, threading.Event]]:
+        with self._lock:
+            items: list[tuple[int | None, threading.Event]] = []
+            for future in self._pending:
+                event = future.wire_event
+                if event is not None:
+                    items.append((future.request.seqno, event))
+            return items
+
     def abort(self, error: BaseException) -> None:
         with self._submission_lock:
             self._abort_error = error
