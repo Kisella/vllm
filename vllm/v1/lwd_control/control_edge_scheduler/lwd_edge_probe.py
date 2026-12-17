@@ -93,7 +93,7 @@ class LwdEdgeProbeManager:
         self._done: queue.Queue[tuple[str, int, str, Any]] = queue.Queue()
         self._inflight: dict[str, _InflightProbe] = {}
         self._nonce = 0
-        self._clients: dict[tuple[int, int, int], LwdEdgePrefixClient] = {}
+        self._clients: dict[tuple[int | str, int, int], LwdEdgePrefixClient] = {}
         self._hash_sizes: dict[tuple[int | str, int], int] = {}
         self._processor_fingerprint: bytes | None = None
         self._tenant_key: bytes | None = None
@@ -152,7 +152,7 @@ class LwdEdgeProbeManager:
         self._health.remove_target(key)
         affected = [
             inflight.request
-            for inflight in self._inflight.values()
+            for inflight in getattr(self, "_inflight", {}).values()
             if connection_id in inflight.targets
             or inflight.connection_id == connection_id
         ]

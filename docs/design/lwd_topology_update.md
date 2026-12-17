@@ -7,7 +7,8 @@
 > describe the current implementation.
 >
 > Related: `lwd_peer_restart_recovery.md` (the restart-recovery design
-> this feature builds on).
+> this feature builds on) and `lwd_dynamic_membership_no_coordinator.md`
+> (the separate coordinator-free membership protocol).
 
 ## 1. Scope and design principle
 
@@ -18,6 +19,10 @@
   path is untouched: the watch is gated on host comm plus the scene/role
   rules below, and the comparison contract itself is pure config-layer
   code.
+* **Static file updates only**: this document applies when
+  `topology.dynamic_membership` is false. Dynamic membership uses discovery
+  plus PREPARE/READY/DRAINING/DOWN and disables this YAML watcher; it does
+  not apply file decrements, pending file retirement or numeric-ID regrow.
 * **Knowledge source**: the yaml file on the edge host doubles as the
   shared store. The operator adds instances (with their
   `addr/ctrl_port/data_port`) or removes killed instances from the file;

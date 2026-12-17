@@ -80,7 +80,6 @@ def _cluster_payload(edges: int, clouds: int) -> dict[str, Any]:
     is exactly what the decrement contract demands."""
     return {
         "deployment": {
-            "mode": 0,
             "scene": "lwd_cluster",
             "edges_num": edges,
             "clouds_num": clouds,

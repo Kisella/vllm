@@ -395,14 +395,12 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             # opened. Clear the retirement guard only after its runtime lookup
             # is ready, so no frame can arrive before the connection resolves.
             self._lwd_removed_connections.discard(connection.connection_id)
+            cloud_id = connection.connection_id.cloud_id
+            assert isinstance(cloud_id, int)
             plane.add_link(
                 make_zmq_path("tcp", connection.cloud.addr, connection.cloud.ctrl_port),
                 connection.connection_id,
-                len(
-                    increment.new_topology.instance(
-                        "cloud", connection.connection_id.cloud_id
-                    ).dp
-                ),
+                len(increment.new_topology.instance("cloud", cloud_id).dp),
             )
             lwd_logger.error(
                 "[LWD] topology increment applied (control plane): "
@@ -683,7 +681,9 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         activity evidence in the heartbeat monitor, so a cloud that is
         answering requests is never judged dead because its heartbeat was
         delayed."""
-        if (peer.instance_id, peer.dp_rank) in self._lwd_draining_connections:
+        if (peer.instance_id, peer.dp_rank) in (
+            getattr(self, "_lwd_draining_connections", None) or ()
+        ):
             return True
         if self._lwd_removed_connections and self._lwd_peer_removed(peer):
             # A frame from a member the shrink verdict retired: the
@@ -1280,8 +1280,8 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         if not scoped:
             if unavailable_clouds:
                 return (
-                    "cloud unavailable (a cloud DP is draining or its "
-                    "data-plane build was refused or has not run)"
+                    "cloud unavailable (a cloud DP is draining, control plane "
+                    "only, or its data-plane build was refused or has not run)"
                 )
             return (
                 f"cloud unavailable (no adopted connection for edge "

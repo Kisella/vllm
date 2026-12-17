@@ -375,7 +375,7 @@ def _register_peer_restart(
     io.on_peer_restart(on_restart)
 
 
-def _teardown_cloud_dp(cloud_id: int, dp_idx: int, reason: str) -> None:
+def _teardown_cloud_dp(cloud_id: int | str, dp_idx: int, reason: str) -> None:
     """Restart verdict from the edge's liveness sweep (phase 2): fail every
     local IO of that (cloud, dp) so a dead peer holds no zombie endpoint.
     In-flight ops end with ERROR (the containment settles them per
@@ -612,7 +612,8 @@ def lwd_init_host_channels() -> None:
     register_data_plane_add_hook(lwd_add_runtime_connection)
     # The runtime link retirement (kill-first scale-in): the same
     # init-time registration discipline, the mirror direction.
-    register_data_plane_remove_hook(lwd_retire_cloud_connection)
+    if not dynamic:
+        register_data_plane_remove_hook(lwd_retire_cloud_connection)
     _UCX_CHANNELS_INITIALIZED = True
 
 
@@ -925,7 +926,11 @@ def lwd_retire_cloud_connection(conn: LwdDPConnection) -> bool:
 
 
 def _io(
-    edge_id: int, cloud_id: int, dp_idx: int, channel: LwdChannelType, op: str
+    edge_id: int | str,
+    cloud_id: int | str,
+    dp_idx: int,
+    channel: LwdChannelType,
+    op: str,
 ) -> LwdBaseUcxChannelIo:
     key = (edge_id, cloud_id, dp_idx, channel, op)
     try:
@@ -1020,8 +1025,8 @@ def lwd_get_host_io(
     channel: LwdChannelType,
     dp_idx: int = 0,
     op: str = "send",
-    edge_id: int | None = None,
-    cloud_id: int | None = None,
+    edge_id: int | str | None = None,
+    cloud_id: int | str | None = None,
 ) -> LwdBaseUcxChannelIo:
     """The queue factory's lookup. Single-connection callers omit the
     instance ids; the (edge, cloud) pair disambiguates multi-instance
@@ -1033,6 +1038,7 @@ def lwd_get_host_io(
                 "connections exist; pass edge_id/cloud_id"
             )
         ((edge_id, cloud_id),) = {(e, c) for e, c, _d, _ch, _op in _UCX_IOS}
+    assert edge_id is not None and cloud_id is not None
     return _io(edge_id, cloud_id, dp_idx, channel, op)
 
 

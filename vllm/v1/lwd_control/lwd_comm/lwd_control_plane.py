@@ -812,11 +812,7 @@ class LwdEdgeControlPlane(LwdControlPlane):
         session_id = (
             registration.session_id if registration is not None else self._session_id
         )
-        # The wire-visible link index is the socket's SLOT in the
-        # transport: positions are stable (a removal keeps its hole), so
-        # survivors never shift and an index is never reused — the cloud
-        # ROUTER routes the session by this index.
-        index = transport.next_link_index()
+        index = len(self._connection_ids)
         identity = lwd_edge_identity(
             pending.connection_id.edge_id,
             0 if registration is not None else pending.connection_id.dp_idx,
@@ -1134,7 +1130,9 @@ class LwdCloudControlPlane(LwdControlPlane):
             spec.expected_edge_ids,
             spec.runner_kind,
         )
-        self._pending_edge_removals: SimpleQueue[_LwdPendingEdgeRemoval] = SimpleQueue()
+        self._pending_edge_removals: SimpleQueue[_LwdPendingEdgeRemoval] | None = (
+            None if isinstance(spec.instance_id, str) else SimpleQueue()
+        )
 
     def allow_edge(self, edge_id: int) -> None:
         with self._state_lock:
@@ -1166,7 +1164,9 @@ class LwdCloudControlPlane(LwdControlPlane):
         # current session is retired by the IO thread, which owns its registry.
         allowed = self._handshake.disallow_edge(edge_id)
         if allowed:
-            self._pending_edge_removals.put(_LwdPendingEdgeRemoval(edge_id, done))
+            pending = self._pending_edge_removals
+            assert pending is not None
+            pending.put(_LwdPendingEdgeRemoval(edge_id, done))
         elif done is not None:
             done.set()
         return allowed
@@ -1177,9 +1177,12 @@ class LwdCloudControlPlane(LwdControlPlane):
     def _drain_pending(
         self, transport: LwdControlTransport, poller: zmq.Poller
     ) -> None:
+        pending_queue = self._pending_edge_removals
+        if pending_queue is None:
+            return
         while True:
             try:
-                pending = self._pending_edge_removals.get_nowait()
+                pending = pending_queue.get_nowait()
             except QueueEmpty:
                 return
             try:

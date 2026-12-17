@@ -302,12 +302,6 @@ class LwdEdgeTransport(LwdControlTransport):
         link.close(linger=0)
         return link
 
-    def next_link_index(self) -> int:
-        """The slot the next `open_link` appends at: positions are stable
-        (a retired slot keeps its hole), so the plane's wire-visible link
-        indices never shift and are never reused."""
-        return len(self._links)
-
     @property
     def socket(self) -> zmq.Socket:
         for link in self._links:

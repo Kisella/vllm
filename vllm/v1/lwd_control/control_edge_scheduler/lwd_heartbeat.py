@@ -225,15 +225,6 @@ class LwdHeartbeatMonitor:
                     f"no cloud activity {silent_for:.0f}s",
                 )
 
-    def forget(self, connection: LwdConnectionId) -> None:
-        with self._lock:
-            self._adopted.discard(connection)
-            self._hello_last.pop(connection, None)
-            self._business_last.pop(connection, None)
-            self._boot.pop(connection, None)
-            self._silent.discard(connection)
-        self._emit()
-
     # ------------------------------------------------------------------
     # Read-only query surface (the Protocol consumers depend on)
     # ------------------------------------------------------------------

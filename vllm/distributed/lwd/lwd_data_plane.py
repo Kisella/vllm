@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from vllm.logger import logger
 from vllm.v1.lwd_observability import lwd_observability
@@ -19,7 +19,6 @@ from .lwd_types import ConnectionId, LwdChannelType, LwdLinkError, LwdTransferRe
 
 if TYPE_CHECKING:
     from vllm.config.lwd import LwdConfig
-    from vllm.v1.lwd_observability.counters import LwdChannel
 
 LwdQueueFactory = Callable[[ConnectionId, LwdChannelType, str], LwdBaseTransferQueue]
 _queue_factory: LwdQueueFactory | None = None
@@ -108,7 +107,7 @@ class LwdDataPlane:
                     pending.add(seqno)
                     lwd_observability.count(
                         connection_id,
-                        cast("LwdChannel", channel_type.name),
+                        "UP" if channel_type.name == "UP" else "DOWN",
                         "SEND_ABORTED" if op == "send" else "RECV_ABORTED",
                         seqno,
                     )

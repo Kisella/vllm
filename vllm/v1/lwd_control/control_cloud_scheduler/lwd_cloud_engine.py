@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, cast
 
 import msgspec
 import torch
@@ -1010,7 +1010,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             LwdPeer(connection.connection_id.edge_id, dp_rank) for connection in mine
         )
         for edge_id in sorted(
-            {connection.connection_id.edge_id for connection in mine}
+            {cast(int, connection.connection_id.edge_id) for connection in mine}
         ):
             done = self._lwd_pending_evictions.get(edge_id)
             if done is None:

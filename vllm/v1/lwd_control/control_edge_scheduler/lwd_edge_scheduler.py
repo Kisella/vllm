@@ -301,7 +301,9 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         if any(route == connection_id for route, _ in self.unembed_notify_queue):
             return False
         return not any(
-            output.lwd_batch.batch_meta.connection_id == connection_id
+            (lwd_batch := output.lwd_batch) is not None
+            and (batch_meta := lwd_batch.batch_meta) is not None
+            and batch_meta.connection_id == connection_id
             for output in self._lwd_pending_refills
         )
 
@@ -619,11 +621,6 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                     for key in getattr(self, "_lwd_announced_refills", set())
                     if key[0] != connection_id
                 }
-                lwd_logger.debug(
-                    "[edge-sched] dropping watermark %d of retired %s",
-                    watermark,
-                    connection_id,
-                )
                 continue
             account.note_send_watermark(watermark)
             self._lwd_announced_refills = {
