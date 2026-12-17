@@ -180,6 +180,23 @@ def test_lwd_v2_pcp_rejects_dspark(tmp_path) -> None:
         _validate_lwd_v2_config(config)
 
 
+def test_lwd_v2_pcp_rejects_dynamic_membership(tmp_path) -> None:
+    """Dynamic membership picks the early-recv endpoint by TP rank alone, which
+    under PCP names the TP0 rank of every PCP group: not analysed for LWD."""
+    config = VllmConfig(model_config=_model_config(tmp_path))
+    config.parallel_config.prefill_context_parallel_size = 2
+    topology = SimpleNamespace(dynamic_membership=True)
+    config.lwd_config = SimpleNamespace(topology=topology)
+
+    with pytest.raises(
+        ValueError, match="dynamic membership with cloud PCP is deferred"
+    ):
+        _validate_lwd_v2_config(config)
+
+    topology.dynamic_membership = False
+    _validate_lwd_v2_config(config)
+
+
 def _multimodal_pcp_config(tmp_path, *, language_model_only: bool) -> VllmConfig:
     config = VllmConfig(model_config=_model_config(tmp_path))
     config.model_config.multimodal_config = MultiModalConfig(

@@ -10,6 +10,7 @@ Delivery unit D1 of the PCP/DCP feature and LWD support assessment implements th
 | --- | --- |
 | Cloud models | DeepSeek-family text-only DSA (the hash-MoE V4 line) and the Engram V4.1 line. A multimodal model is accepted only with `--language-model-only`, which sets every per-prompt modality limit to 0. MM inputs are rejected at startup |
 | Speculative decoding | standard MTP. DSpark with PCP is rejected at startup |
+| Membership | static topologies. Dynamic membership with cloud PCP is rejected at startup |
 | Parallel layout | PCP on the cloud DP only; PP, DCP and elastic EP stay rejected; prefix caching stays rejected (MR5) |
 | Data plane | `device` and `host` transports; the edge runs without PCP |
 | Runner | MRV2 (`LwdAscendCloudModelRunnerV2`) only; the V1 cloud runner keeps rejecting PCP through the platform check and its hash gate |
@@ -72,7 +73,7 @@ The endpoint is the DP's leader rank whatever the edge id. It used to rotate ove
 
 The launched PCP size itself is compared to the topology in `_lwd_initialize_model_parallel`, next to the existing TP check, where only launch configs arrive. vLLM derives draft execution configs from the launch config with `replace` (the Ascend replicated draft runs with PCP=1), and those derived configs run through `__post_init__` again; comparing the PCP size there would reject the MTP draft. A cloud started without `--prefill-context-parallel-size` on a PCP topology therefore fails when its workers build the groups, with a message naming the launched size and the topology's, instead of at config parse time.
 
-The MRV2 runner adds the scope of this version in `_validate_lwd_v2_config`: with PCP it rejects DSpark and MM inputs. The MM rule keys on the launch flag, not on the architecture: a multimodal model started with `--language-model-only` cannot receive an MM input, so only its text path runs, and the cloud does not load the vision tower at all (the edge owns it). G2 (`[LWD] MRV2 PCP support is deferred`) is removed by that same change. The Engram rule that used to be here (`MRV2 PCP with Engram layers is deferred`) is lifted together with the Ascend Engram inputs below: the two land together, because the vllm gate alone would let a cloud hash the wrong rows without an error.
+The MRV2 runner adds the scope of this version in `_validate_lwd_v2_config`: with PCP it rejects DSpark, MM inputs and dynamic membership. Dynamic membership names the early-recv endpoint by TP rank alone, which under PCP is one rank per PCP group rather than the DP's `(PCP 0, TP 0)` leader. The MM rule keys on the launch flag, not on the architecture: a multimodal model started with `--language-model-only` cannot receive an MM input, so only its text path runs, and the cloud does not load the vision tower at all (the edge owns it). G2 (`[LWD] MRV2 PCP support is deferred`) is removed by that same change. The Engram rule that used to be here (`MRV2 PCP with Engram layers is deferred`) is lifted together with the Ascend Engram inputs below: the two land together, because the vllm gate alone would let a cloud hash the wrong rows without an error.
 
 ## Input chain: plan globally, scatter prompt rows
 

@@ -62,6 +62,15 @@ def _validate_lwd_pcp_config(vllm_config: VllmConfig) -> None:
     The PCP manager's own `validate_config` still applies on top; these are
     the combinations LWD has not analysed.
     """
+    lwd_config = vllm_config.lwd_config
+    if lwd_config is not None and lwd_config.topology.dynamic_membership:
+        # Dynamic membership names the early-recv endpoint by TP rank alone,
+        # which under PCP is the TP0 rank of every PCP group and not only the
+        # DP's (PCP 0, TP 0) leader that the UP payload is sent to.
+        raise ValueError(
+            "[LWD] MRV2 PCP supports static membership only; dynamic "
+            "membership with cloud PCP is deferred"
+        )
     speculative_config = vllm_config.speculative_config
     if speculative_config is not None and speculative_config.method != "mtp":
         raise ValueError(
