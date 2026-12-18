@@ -325,6 +325,7 @@ steps:
     - tests/v1/lwd_control/test_lwd_control_plane_burst.py
     - tests/v1/lwd_control/test_lwd_ctrl_plane_qos.py
     - tests/v1/lwd_control/test_lwd_edge_idle_sweep.py
+    - tests/v1/lwd_control/test_lwd_edge_request_validation.py
     - tests/v1/lwd_control/test_lwd_edge_seat_billing.py
     - tests/v1/lwd_comm/test_lwd_event_contract.py
     - tests/v1/lwd_control/test_lwd_edge_speculative_prefix.py
@@ -352,6 +353,7 @@ steps:
       v1/lwd_control/test_lwd_control_plane_burst.py
       v1/lwd_control/test_lwd_ctrl_plane_qos.py
       v1/lwd_control/test_lwd_edge_idle_sweep.py
+      v1/lwd_control/test_lwd_edge_request_validation.py
       v1/lwd_control/test_lwd_edge_seat_billing.py
       v1/lwd_control/test_lwd_edge_speculative_prefix.py
       v1/lwd_control/test_lwd_handshake.py

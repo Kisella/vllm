@@ -23,6 +23,7 @@ from vllm.config.lwd import (
     LwdTopologyUpdateRejected,
     diff_topology,
 )
+from vllm.exceptions import VLLMValidationError
 from vllm.lwd_logger import lwd_logger
 from vllm.multimodal.cache import MultiModalCacheMissError
 from vllm.utils.network_utils import make_zmq_socket
@@ -569,6 +570,9 @@ class LwdBaseEngineCore(EngineCoreProc):
                                 # P0/P1 shadow drift -- return a retryable signal (P0
                                 # drops the stale entry, client resends with data).
                                 self._handle_mm_cache_miss(req, e)
+                                continue
+                            except VLLMValidationError as e:
+                                self._handle_request_validation_error(req, e)
                                 continue
                             except Exception:
                                 self._handle_request_preproc_error(req)
