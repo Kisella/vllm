@@ -257,6 +257,9 @@ def test_edge_discovery_driver_builds_clouds_independently_and_idempotently() ->
         def on_ready(self, view: Any) -> None:
             self.ready.append(view.descriptor.cloud_name)
 
+        def check_session(self, view: Any) -> Any:
+            return membership.LwdSessionVerdict.LIVE
+
     scanner = membership.LwdCloudScanner(topology.discovery, get_json)
     edge = membership.LwdEdgeMembership("edge-a", "edge-boot-a")
     driver = Driver()
@@ -306,6 +309,9 @@ def test_edge_discovery_service_runs_in_background_and_stops() -> None:
 
         def on_ready(self, view: Any) -> None:
             pass
+
+        def check_session(self, view: Any) -> Any:
+            return membership.LwdSessionVerdict.LIVE
 
     edge = membership.LwdEdgeMembership("edge-a", "edge-boot-a")
     scanner = membership.LwdCloudScanner(topology.discovery, get_json)

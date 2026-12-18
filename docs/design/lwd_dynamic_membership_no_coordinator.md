@@ -897,7 +897,7 @@ P(h) = 3 × D(h)
 持续缺席删除的语义是：
 
 1. 只有完整扫描成功，才计算本轮哪些已发现云缺席；扫描失败不推进缺席计时，也不删除任何云。
-2. 云重新出现在成功扫描中即清除缺席计时；连续缺席达到 `remove_missing_after_s` 后，复用正常 release 路径。
+2. 云重新出现在成功扫描中即清除缺席计时；连续缺席达到 `remove_missing_after_s` 后，复用正常 release 路径。已 READY 的云每轮成功扫描还向 DP0 核对当前会话状态（`/v1/lwd/connections/status`）：返回 `DOWN`/`DRAINING` 或 409（会话未知/被 fence）时视同会话失效，复用同一 release 路径并以新 session 重新 PREPARE；返回 `READY` 或无法确定时不改变成员状态，心跳静默本身也不直接触发 release。
 3. release 开始时立即摘除该云所有 DP 的路由，并让整朵云在入口准入中不可用，不能等某一个 DP 本地释放完成后才摘其他 DP；只终止发往该云的请求，并在后台执行。对端不可达或 DOWN 等待超时只放弃远程确认，本地成员和资源仍完成释放；本地资源回收失败才保留视图并指数退避重试，期间该云保持不可调度。
 4. 同名云新描述先释放旧 incarnation，再以新 session 建链；旧 STATUS/HELLO/DP 回报受 tombstone 和 fencing 保护。
 
