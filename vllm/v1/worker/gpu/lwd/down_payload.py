@@ -128,16 +128,12 @@ class LwdDownPayloadBuilder:
             batch.connection,
         )
 
-    def _stage_spec_indices(
-        self, spec_indices: dict[int, LwdDownSpecIndices]
-    ) -> None:
+    def _stage_spec_indices(self, spec_indices: dict[int, LwdDownSpecIndices]) -> None:
         host_indices = [
             cast(np.ndarray, indices.data) for indices in spec_indices.values()
         ]
         merged = (
-            host_indices[0]
-            if len(host_indices) == 1
-            else np.concatenate(host_indices)
+            host_indices[0] if len(host_indices) == 1 else np.concatenate(host_indices)
         )
         device_data = self._index_staging.stage_to_device(merged, merged.size)
         offset = 0
