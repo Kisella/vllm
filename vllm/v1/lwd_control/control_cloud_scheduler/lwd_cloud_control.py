@@ -817,6 +817,7 @@ def start_lwd_cloud_control_server(
             dynamic_cloud.descriptor.coord_port,
             coord_cfg.connect_timeout,
             lwd_post_json,
+            owns_dp0=any(dp.dp_idx == 0 for dp in local_dps),
         )
 
         def complete_report(command: dict[str, Any]) -> None:
@@ -890,6 +891,7 @@ def start_lwd_cloud_control_server(
                 on_release=partial(handle_dynamic, dp.dp_idx, "release"),
                 on_ready=partial(report_router.submit, "membership_ready"),
                 on_released=partial(report_router.submit, "membership_released"),
+                on_timeout=partial(report_router.submit, "membership_timeout"),
             )
         servers.append(uvicorn.Server(uvicorn.Config(app, log_level="warning")))
 
