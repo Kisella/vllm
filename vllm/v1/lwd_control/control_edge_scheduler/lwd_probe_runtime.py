@@ -13,12 +13,6 @@ from typing import Any
 
 import aiohttp
 
-# Moved to lwd_comm/lwd_source_addr (shared by every control-plane egress
-# channel); re-exported here for the existing import sites.
-from vllm.v1.lwd_control.lwd_comm.lwd_source_addr import validate_source_ip
-
-__all__ = ["validate_source_ip"]
-
 
 class LwdProbeRuntime:
     """Own a bounded probe event loop outside the engine thread."""
