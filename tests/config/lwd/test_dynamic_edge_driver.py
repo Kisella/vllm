@@ -33,6 +33,7 @@ class _Runtime:
         self.routes: list[Any] = []
         self.begun: list[Any] = []
         self.released: list[Any] = []
+        self.draining: set[Any] = set()
         self.prefix_configures = 0
 
     def build_connection(self, command: Any) -> Any:
@@ -63,12 +64,14 @@ class _Runtime:
 
     def begin_release(self, connection_id: Any) -> None:
         self.begun.append(connection_id)
+        self.draining.add(connection_id)
 
     def connection_idle(self, connection_id: Any) -> bool:
         return self.idle
 
     def finish_release(self, connection_id: Any) -> None:
         self.released.append(connection_id)
+        self.draining.discard(connection_id)
 
 
 def _command(desc: Any, request: Any, dp_idx: int = 0) -> Any:
@@ -646,6 +649,21 @@ def test_release_closes_every_dp_route_before_waiting_for_one_dp() -> None:
 
     assert runtime.begun == list(desc.connection_keys("edge-a"))
     assert runtime.released == [first]
+
+
+def test_release_leaves_no_dp_draining_once_every_dp_is_released() -> None:
+    """Only a DP's own release clears its draining mark, so a DP drained
+    again by a sibling's release command would keep dropping the params of
+    the next session of its cloud."""
+    runtime = _Runtime()
+    connector = lwd_edge_driver.LwdEdgeRuntimeConnector(runtime, timeout_s=1)
+    desc = descriptor()
+    request = prepare(desc)
+    for key in desc.connection_keys("edge-a"):
+        connector.handle(lwd_edge_driver.LwdEdgeCommand("release", desc, request, key))
+
+    assert runtime.released == list(desc.connection_keys("edge-a"))
+    assert runtime.draining == set()
 
 
 def test_host_not_ready_is_polled_without_blocking_engine_commands() -> None:
