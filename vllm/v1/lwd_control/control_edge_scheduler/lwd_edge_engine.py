@@ -28,7 +28,6 @@ from vllm.config.lwd.topology import LwdDPConnection
 from vllm.exceptions import VLLMValidationError
 from vllm.lwd_logger import lwd_file_logger, lwd_logger
 from vllm.outputs import RequestError
-from vllm.v1.lwd_control.lwd_comm.lwd_zmq_path import make_lwd_zmq_path
 from vllm.v1.engine import (
     EngineCoreOutputs,
     EngineCoreRequest,
@@ -44,7 +43,6 @@ from vllm.v1.lwd_control.control_edge_scheduler.lwd_edge_executor_proxy import (
 from vllm.v1.lwd_control.control_edge_scheduler.lwd_edge_prefix_control import (
     LwdEdgePrefixControl,
 )
-from vllm.v1.lwd_control.lwd_comm.lwd_source_addr import lwd_ctrl_dp_source
 from vllm.v1.lwd_control.control_edge_scheduler.lwd_edge_probe import (
     LwdEdgeProbeManager,
     LwdProbeCompletion,
@@ -89,6 +87,8 @@ from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     lwd_encode_reasoning_parser_kwargs,
     lwd_encode_structured_outputs,
 )
+from vllm.v1.lwd_control.lwd_comm.lwd_source_addr import lwd_ctrl_dp_source
+from vllm.v1.lwd_control.lwd_comm.lwd_zmq_path import make_lwd_zmq_path
 from vllm.v1.lwd_control.lwd_dynamic_membership.lwd_discovery import (
     LwdEdgeDiscoveryService,
 )

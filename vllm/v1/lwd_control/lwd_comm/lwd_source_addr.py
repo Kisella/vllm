@@ -117,9 +117,7 @@ def lwd_ctrl_dp_source(addr: str) -> str | None:
         return None
     if source_addr_is_local(addr):
         _local_addrs.add(addr)
-        logger.info(
-            "[LWD] control-plane source IP from edge dp.addr %s", addr
-        )
+        logger.info("[LWD] control-plane source IP from edge dp.addr %s", addr)
         return addr
     _nonlocal_addrs.add(addr)
     logger.warning(

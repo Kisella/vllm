@@ -276,6 +276,7 @@ def _is_transient_hs_exc(exc: BaseException) -> bool:
         return True
     return isinstance(exc, OSError) and exc.errno in _TRANSIENT_HS_ERRNOS
 
+
 _STATE_SNAPSHOT_S = 10.0
 _EXPECTS_STUCK_S = 5.0
 
@@ -862,10 +863,9 @@ class LwdUcxChannel:
             # bind (kernel routing, today's behavior), never the link.
             bind_ip = self._cfg_bind_host
             if not bind_ip:
-                bind_ip = (
-                    _dev_addr_ipv4(bytes(link._link._dev_addr))
-                    or _dev_to_bind_ip(link._link.dev_name)
-                )
+                bind_ip = _dev_addr_ipv4(
+                    bytes(link._link._dev_addr)
+                ) or _dev_to_bind_ip(link._link.dev_name)
                 if bind_ip:
                     # Typical deployment: the yaml edges.dp[].addr IS this
                     # device's IP; a mismatch means policy routing keyed on
@@ -956,8 +956,7 @@ class LwdUcxChannel:
             # because a silently-retrying supervisor must leave a trace.
             if _is_transient_hs_exc(exc):
                 lwd_logger.debug(
-                    "[ucx-chan][hs] %s: %s:%d not ready yet (%r); "
-                    "supervisor retries",
+                    "[ucx-chan][hs] %s: %s:%d not ready yet (%r); supervisor retries",
                     self._name,
                     host,
                     port,

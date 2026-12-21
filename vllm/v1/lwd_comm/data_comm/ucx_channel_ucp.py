@@ -86,6 +86,12 @@ from typing import Any
 from vllm.logger import init_logger
 from vllm.lwd_logger import lwd_logger
 from vllm.v1.lwd_comm.data_comm import sock as _sock
+from vllm.v1.lwd_comm.data_comm.uct import (
+    _dev_to_bind_ip,
+    _net_devices_entries,
+    warn_source_mismatch,
+)
+from vllm.v1.lwd_comm.data_comm.uct_link import dev_addr_ipv4
 from vllm.v1.lwd_comm.data_comm.ucx_link import (
     _UcxLink,
 )
@@ -99,12 +105,6 @@ from vllm.v1.lwd_comm.data_comm.ucx_ucp import (
     _require_ucp,
     _SendCb,
 )
-from vllm.v1.lwd_comm.data_comm.uct import (
-    _dev_to_bind_ip,
-    _net_devices_entries,
-    warn_source_mismatch,
-)
-from vllm.v1.lwd_comm.data_comm.uct_link import dev_addr_ipv4
 
 logger = init_logger(__name__)
 
@@ -1075,17 +1075,15 @@ class LwdUcxChannel:
                 if not bind_ip:
                     negate, entries = _net_devices_entries()
                     if not negate and entries:
-                        bind_ip = (
-                            dev_addr_ipv4(entries[0]) or _dev_to_bind_ip(entries[0])
+                        bind_ip = dev_addr_ipv4(entries[0]) or _dev_to_bind_ip(
+                            entries[0]
                         )
                         if bind_ip:
                             # Typical deployment: the yaml edges.dp[].addr IS
                             # this device's IP; a mismatch means policy
                             # routing keyed on the yaml address will not
                             # match the real egress.
-                            warn_source_mismatch(
-                                bind_ip, self._cfg_dp_addr, entries[0]
-                            )
+                            warn_source_mismatch(bind_ip, self._cfg_dp_addr, entries[0])
                 if bind_ip:
                     try:
                         _sock.c_bind(fd, bind_ip, 0)

@@ -123,9 +123,7 @@ class _SourceAddressHTTPHandler(urllib.request.HTTPHandler):
 
 def _source_bound_open(source_address: str) -> Callable[..., Any]:
     """``urlopen`` drop-in whose HTTP connections bind ``source_address``."""
-    return urllib.request.build_opener(
-        _SourceAddressHTTPHandler(source_address)
-    ).open
+    return urllib.request.build_opener(_SourceAddressHTTPHandler(source_address)).open
 
 
 def lwd_get_json(

@@ -985,15 +985,14 @@ def _dev_addr_ipv4(dev_addr: bytes) -> str | None:
     IPv6/link-local GID, short buffer): the caller falls back to sysfs.
     """
     hdr = _IB_ADDR_HDR_LEN
-    if (
-        len(dev_addr) < hdr + _GID_LEN
-        or not (dev_addr[0] & _IB_ADDR_FLAG_LINK_LAYER_ETH)
+    if len(dev_addr) < hdr + _GID_LEN or not (
+        dev_addr[0] & _IB_ADDR_FLAG_LINK_LAYER_ETH
     ):
         return None
     gid = dev_addr[hdr : hdr + _GID_LEN]
     if not gid.startswith(_V4_MAPPED_PREFIX):
         return None  # not IPv4-mapped (link-local fe80::, IB, real IPv6)
-    return ".".join(str(b) for b in gid[len(_V4_MAPPED_PREFIX):])
+    return ".".join(str(b) for b in gid[len(_V4_MAPPED_PREFIX) :])
 
 
 # Warned (bind_ip, dp_addr) pairs: links rebuild on reconnect and the
