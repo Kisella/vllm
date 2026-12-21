@@ -31,6 +31,7 @@ class _Runtime:
         self.host_opened: list[Any] = []
         self.control_started: list[Any] = []
         self.routes: list[Any] = []
+        self.begun: list[Any] = []
         self.released: list[Any] = []
         self.prefix_configures = 0
 
@@ -61,7 +62,7 @@ class _Runtime:
         self.prefix_configures += 1
 
     def begin_release(self, connection_id: Any) -> None:
-        pass
+        self.begun.append(connection_id)
 
     def connection_idle(self, connection_id: Any) -> bool:
         return self.idle
@@ -137,7 +138,7 @@ def test_cloud_params_before_ucx_ready_cannot_open_a_route() -> None:
 
 
 def test_prepare_checks_session_before_submitting_engine_work() -> None:
-    submitted = []
+    submitted: list[Any] = []
     calls = []
 
     def post_json(*args: Any) -> dict[str, str]:
@@ -526,16 +527,16 @@ def test_connect_uses_handshake_timeout_without_rebuilding() -> None:
 
 
 def test_prepare_is_idempotent_for_an_accepted_descriptor_and_session() -> None:
-    calls = []
+    calls: list[Any] = []
     desc = descriptor()
     request = prepare(desc)
+
+    def post_json(*args: Any) -> dict[str, str]:
+        calls.append(args)
+        return {"status": "PRECONNECTING", "session": request.session}
+
     driver = lwd_edge_driver.LwdEdgeConnectionDriver(
-        lambda command: None,
-        post_json=lambda *args: (
-            calls.append(args)
-            or {"status": "PRECONNECTING", "session": request.session}
-        ),
-        timeout_s=1,
+        lambda command: None, post_json=post_json, timeout_s=1
     )
 
     driver.prepare(desc, request)
@@ -586,7 +587,7 @@ def test_engine_release_wait_is_bounded_independently_of_handshake() -> None:
 def test_previous_session_draining_is_retryable_without_engine_work() -> None:
     desc = descriptor()
     restarted = prepare(desc, edge_boot_id="edge-boot-new", session="session-new")
-    submitted = []
+    submitted: list[Any] = []
     driver = lwd_edge_driver.LwdEdgeConnectionDriver(
         submitted.append,
         post_json=lambda *args: {"status": "DRAINING", "session": "session-a"},
@@ -636,7 +637,6 @@ def test_driver_accepts_repeated_edge_restarts_after_each_old_session_down() -> 
 
 def test_release_closes_every_dp_route_before_waiting_for_one_dp() -> None:
     runtime = _Runtime()
-    runtime.begin_release = runtime.routes.append
     connector = lwd_edge_driver.LwdEdgeRuntimeConnector(runtime, timeout_s=1)
     desc = descriptor()
     request = prepare(desc)
@@ -644,7 +644,7 @@ def test_release_closes_every_dp_route_before_waiting_for_one_dp() -> None:
 
     connector.handle(lwd_edge_driver.LwdEdgeCommand("release", desc, request, first))
 
-    assert runtime.routes == list(desc.connection_keys("edge-a"))
+    assert runtime.begun == list(desc.connection_keys("edge-a"))
     assert runtime.released == [first]
 
 
