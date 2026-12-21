@@ -319,12 +319,14 @@ steps:
     - vllm/v1/worker/gpu/model_states/__init__.py
     - vllm/v1/worker/gpu/spec_decode/__init__.py
     - vllm/v1/worker/gpu/spec_decode/target_dependent_ar/speculator.py
+    - vllm/v1/worker/lwd_edge/lwd_edge_mm_cache.py
     - tests/v1/lwd_control/conftest.py
     - tests/v1/lwd_comm/
     - tests/v1/lwd_control/test_lwd_cloud_arrival.py
     - tests/v1/lwd_control/test_lwd_control_plane_burst.py
     - tests/v1/lwd_control/test_lwd_ctrl_plane_qos.py
     - tests/v1/lwd_control/test_lwd_edge_idle_sweep.py
+    - tests/v1/lwd_control/test_lwd_edge_mm_budget.py
     - tests/v1/lwd_control/test_lwd_edge_request_validation.py
     - tests/v1/lwd_control/test_lwd_edge_seat_billing.py
     - tests/v1/lwd_comm/test_lwd_event_contract.py
@@ -356,6 +358,7 @@ steps:
       v1/lwd_control/test_lwd_control_plane_burst.py
       v1/lwd_control/test_lwd_ctrl_plane_qos.py
       v1/lwd_control/test_lwd_edge_idle_sweep.py
+      v1/lwd_control/test_lwd_edge_mm_budget.py
       v1/lwd_control/test_lwd_edge_request_validation.py
       v1/lwd_control/test_lwd_edge_seat_billing.py
       v1/lwd_control/test_lwd_edge_speculative_prefix.py

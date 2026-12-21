@@ -46,9 +46,28 @@ Qwen3.6/3.8 走 `Qwen3VLVideoBackend`，GLM-5.3-Flash 走 `Glm5NextVideoBackend`
 | `VLLM_MAX_MEDIA_REQUEST_DOWNLOAD_SIZE_MB` | 256 | http 下载体积 |
 | `VLLM_VIDEO_FETCH_TIMEOUT` | 30 | 视频拉取超时（秒） |
 
-边侧 encoder 输出缓存的预算是**硬编码**的 `_LWD_MM_HASH_CACHE_MAX_BYTES = 1 GiB`
-（`lwd_edge_mm_cache.py`），不是环境变量、不可配；存活请求引用的条目不淘汰，
-只剩存活条目仍超预算时保留并告警 —— 显存压力只能靠降并发或降帧数缓解。
+边侧 encoder 输出缓存的预算是**硬编码**的 `LWD_MM_HASH_CACHE_MAX_BYTES = 1 GiB`
+（`lwd_edge_mm_cache.py`），不是环境变量、不可配；存活请求引用的条目不淘汰。
+
+每个视觉 token 的字节数按模型 config 定量（`vision_token_bytes`：
+`out_hidden_size × (1 + deepstack 层数) × dtype`；Qwen3-VL 系把 deepstack 特征拼在
+输出上，GLM 不拼），启动时打一条 `encoder cache budget ... = N vision tokens`。
+请求进入前由 engine 的 `_lwd_mm_budget_reason`（`lwd_edge_engine.py`，与 `_lwd_gate_reason`
+并列）按"本请求 + 已提交集合"估算，放不下就以 `mm_budget_exceeded` 拒绝（可重试）。
+已提交集合 = 仍处于 PREFILL 的请求 + 已过检、等 prefix READY 才入队的请求
+（它们还不在 `scheduler.requests` 里，不计入就会被漏掉）。
+
+两条口径说明：
+
+- **不看缓存状态**：engine 看不到 worker 的 `_hash_embeds`，所以重复请求同一媒体、
+  两个请求共享同一 identifier 都按全价计（共享的还会各自算一次），可能拒掉本可命中
+  缓存的请求。这是保守取舍，不是精确记账。
+- **已提交集合含队列里的批**：`batch_queue`（深度 3）里已派发、未执行完的 EMBED 批，其
+  请求在 scheduler 看来已过 PREFILL，但 worker 还没执行到释放它条目的那个 chunk，准入会
+  把它们一并计入（早先版本漏计，实测出现过 17 条 1.027 GiB 的超预算告警）。剩余窗口只有
+  按 config 估算的 `bytes/token` 误差，以及"请求已结束但 `release_finished` 还没跑"的极短
+  窗口；真出现时 worker 仍打 `over budget with only live entries` 告警，条目随后变非存活
+  即被淘汰回预算内。
 
 ### ABI 一致性（破坏性）
 
@@ -76,7 +95,7 @@ Qwen3.6/3.8 走 `Qwen3VLVideoBackend`，GLM-5.3-Flash 走 `Glm5NextVideoBackend`
 - **EVS（`--video-pruning-rate`）不支持**：边侧缺剪枝后的 M-RoPE 重算；GLM 本身也没有
   剪枝实现（只有 `is_multimodal_pruning_enabled` 标志），打开只会关掉 encoder CUDA
   graph 而不省 token。LWD 侧显式拒绝。
-- **边侧 encoder budget 只有算力侧**：每次 forward 的 vision token 有上限（`max_num_encoder_input_tokens`），超预算的单条目单独编码并告警；**跨 chunk 窗口的准入/背压仍然没有**——预算超了不会推迟，直接编，多视频并发时峰值仍靠逐条编码兜底。编码缓存按字节淘汰时**不会动存活请求引用的条目**（淘汰它们会让 `encoder_outputs` 抛错打死引擎）；只剩存活条目仍超预算时保留并告警，显存压力只能靠降并发或降帧数缓解。
+- **边侧 encoder 只有拒绝、没有背压**：每次 forward 的 vision token 有上限（`max_num_encoder_input_tokens`），超预算的单条目单独编码并告警；字节预算放不下时**直接拒绝请求**（`mm_budget_exceeded`），不排队也不推迟，多视频并发时峰值仍靠逐条编码兜底。编码缓存按字节淘汰时**不会动存活请求引用的条目**（淘汰它们会让 `encoder_outputs` 抛错打死引擎）；剩余窗口（`bytes/token` 估算误差、请求已结束但 `release_finished` 未跑）仍可能小幅超预算并告警（见"预算"小节），此时只能靠降并发或降帧数缓解。
 - **audio / audio-in-video 不支持**：三个模型都没有 audio 分支。
 - **`gather_chunk` 长度守卫是存量静默返回**：`prompt_offsets` 与 `req_ids` 不齐时会返回
   空的多模态行（占位符被当文本 embedding），现在只打 ERROR 日志，未改行为。

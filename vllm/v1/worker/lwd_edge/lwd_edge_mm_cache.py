@@ -32,9 +32,37 @@ if TYPE_CHECKING:
     )
     from vllm.v1.core.sched.output import LwdEmbedBatch
 
-# mm_hash encode cache capacity (bytes of encoder output; one 1080p image is
-# about 26MB HBM, one video is an order of magnitude more).
-_LWD_MM_HASH_CACHE_MAX_BYTES = 1 << 30
+# mm_hash encode cache capacity (bytes of encoder output). Admission
+# (LwdEdgeEngineCore._lwd_mm_budget_reason) refuses requests that do not fit
+# next to the committed set, but it sizes them from the scheduler's view,
+# which runs ahead of the worker (queued batches, prefix waiters) -- the
+# cache can still land over budget, see _store_embed.
+LWD_MM_HASH_CACHE_MAX_BYTES = 1 << 30
+
+
+def vision_token_bytes(hf_config: object, dtype: torch.dtype) -> int | None:
+    """Bytes one vision token occupies in an encoder-cache entry.
+
+    A cached entry is the vision tower's merged output: Qwen3-VL style
+    towers concatenate the deepstack features onto it, GLM does not. None
+    when the config does not expose the width; the caller then cannot size
+    the budget and skips it.
+    """
+    vision_config = getattr(hf_config, "vision_config", None)
+    width = getattr(vision_config, "out_hidden_size", None)
+    if not isinstance(width, int):
+        return None
+    deepstack = getattr(vision_config, "deepstack_visual_indexes", None) or ()
+    return width * (1 + len(deepstack)) * dtype.itemsize
+
+
+def request_vision_tokens(request: object) -> int:
+    """Vision tokens one request's media items add to the encoder cache."""
+    return sum(
+        feature.mm_position.get_num_embeds()
+        for feature in request.mm_features or []
+        if feature.modality != "prompt_embeds"
+    )
 
 
 class LwdEdgeMmCache:
@@ -189,25 +217,27 @@ class LwdEdgeMmCache:
         Entries a registered request still references are never evicted: the
         batch that encoded them reads them back right after this call, and a
         miss there fails the whole engine. With only live entries left the
-        cache stays over budget and warns -- admission control, which would
-        keep the live set inside the budget, is not implemented.
+        cache stays over budget and warns: admission sizes requests from the
+        scheduler's view of the committed set, which runs ahead of the
+        worker, so an entry can land here without its request having been
+        admitted against the bytes actually held.
         """
         size = _embeds_nbytes(embeds)
         old_size = self._hash_embed_sizes.get(identifier, 0)
         self._hash_embeds[identifier] = embeds
         self._hash_embed_sizes[identifier] = size
         self._hash_embeds_nbytes += size - old_size
-        if self._hash_embeds_nbytes <= _LWD_MM_HASH_CACHE_MAX_BYTES:
+        if self._hash_embeds_nbytes <= LWD_MM_HASH_CACHE_MAX_BYTES:
             return
         live = self._live_identifiers()
         for candidate in list(self._hash_embeds):
-            if self._hash_embeds_nbytes <= _LWD_MM_HASH_CACHE_MAX_BYTES:
+            if self._hash_embeds_nbytes <= LWD_MM_HASH_CACHE_MAX_BYTES:
                 break
             if candidate in live:
                 continue
             self._hash_embeds.pop(candidate)
             self._hash_embeds_nbytes -= self._hash_embed_sizes.pop(candidate)
-        if self._hash_embeds_nbytes > _LWD_MM_HASH_CACHE_MAX_BYTES:
+        if self._hash_embeds_nbytes > LWD_MM_HASH_CACHE_MAX_BYTES:
             lwd_logger.warning(
                 "[LWD] mm encoder cache over budget with only live entries: "
                 "%d bytes in %d entries; eviction cannot free any of them",

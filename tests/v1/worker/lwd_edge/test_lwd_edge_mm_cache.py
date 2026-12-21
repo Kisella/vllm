@@ -117,7 +117,7 @@ def test_live_entries_are_never_evicted(
     down -- so entries a registered request still references stay put and the
     cache goes over budget with a warning instead.
     """
-    monkeypatch.setattr(lwd_edge_mm_cache, "_LWD_MM_HASH_CACHE_MAX_BYTES", 40)
+    monkeypatch.setattr(lwd_edge_mm_cache, "LWD_MM_HASH_CACHE_MAX_BYTES", 40)
     logger = _RecordingLogger()
     monkeypatch.setattr(lwd_edge_mm_cache, "lwd_logger", logger)
     cache = LwdEdgeMmCache(encoder_token_budget=8192)
@@ -135,7 +135,7 @@ def test_released_entries_are_evicted_before_live_ones(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A finished request's embeds are garbage: they go first."""
-    monkeypatch.setattr(lwd_edge_mm_cache, "_LWD_MM_HASH_CACHE_MAX_BYTES", 40)
+    monkeypatch.setattr(lwd_edge_mm_cache, "LWD_MM_HASH_CACHE_MAX_BYTES", 40)
     cache = LwdEdgeMmCache(encoder_token_budget=8192)
     cache.register("done", [_feature("image", "old", 0, 4)])
     encoder = _RecordingEncoder(tokens_per_item=8)
@@ -155,7 +155,7 @@ def test_shared_identifier_is_encoded_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two requests sharing one video encode it once and count its bytes once."""
-    monkeypatch.setattr(lwd_edge_mm_cache, "_LWD_MM_HASH_CACHE_MAX_BYTES", 40)
+    monkeypatch.setattr(lwd_edge_mm_cache, "LWD_MM_HASH_CACHE_MAX_BYTES", 40)
     cache = LwdEdgeMmCache(encoder_token_budget=8192)
     cache.register("r1", [_feature("video", "vid", 0, 4)])
     cache.register("r2", [_feature("video", "vid", 0, 4)])
@@ -175,7 +175,7 @@ def test_shared_identifier_is_encoded_once(
 def test_item_larger_than_the_budget_survives(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(lwd_edge_mm_cache, "_LWD_MM_HASH_CACHE_MAX_BYTES", 8)
+    monkeypatch.setattr(lwd_edge_mm_cache, "LWD_MM_HASH_CACHE_MAX_BYTES", 8)
     cache = LwdEdgeMmCache(encoder_token_budget=8192)
     cache.register("r", [_feature("video", "vid-0", 0, 4)])
     encoder = _RecordingEncoder(tokens_per_item=64)
