@@ -28,7 +28,7 @@ from vllm.config.lwd.topology import LwdDPConnection
 from vllm.exceptions import VLLMValidationError
 from vllm.lwd_logger import lwd_file_logger, lwd_logger
 from vllm.outputs import RequestError
-from vllm.utils.network_utils import make_zmq_path
+from vllm.v1.lwd_control.lwd_comm.lwd_zmq_path import make_lwd_zmq_path
 from vllm.v1.engine import (
     EngineCoreOutputs,
     EngineCoreRequest,
@@ -370,7 +370,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                 # 'tcp://src:0;dst:port' connect syntax): host comm permits
                 # per-DP addrs on one edge, each pairing through its own
                 # egress under source-based policy routing.
-                make_zmq_path(
+                make_lwd_zmq_path(
                     "tcp",
                     connection.cloud.addr,
                     connection.cloud.ctrl_port,

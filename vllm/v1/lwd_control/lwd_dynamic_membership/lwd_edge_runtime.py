@@ -59,9 +59,9 @@ def _lwd_make_connection(command: LwdEdgeCommand) -> LwdDPConnection:
 
 
 def _lwd_make_zmq_path(addr: str, port: int, source_addr: str | None = None) -> str:
-    from vllm.utils.network_utils import make_zmq_path
+    from vllm.v1.lwd_control.lwd_comm.lwd_zmq_path import make_lwd_zmq_path
 
-    return make_zmq_path("tcp", addr, port, source_addr=source_addr)
+    return make_lwd_zmq_path("tcp", addr, port, source_addr=source_addr)
 
 
 @dataclass(frozen=True)

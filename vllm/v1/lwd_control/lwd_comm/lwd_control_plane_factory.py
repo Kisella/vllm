@@ -9,6 +9,7 @@ DP rank i connects to the cloud DP rank of the same index.
 
 from vllm.config.lwd import LwdConfig
 from vllm.utils.network_utils import is_valid_ipv6_address, make_zmq_path
+from vllm.v1.lwd_control.lwd_comm.lwd_zmq_path import make_lwd_zmq_path
 from vllm.v1.lwd_control.lwd_comm.lwd_control_plane import (
     LwdCloudControlPlane,
     LwdCloudControlPlaneSpec,
@@ -156,7 +157,7 @@ def _lwd_edge_spec(
         dp_rank=dp_rank,
         dp_size=dp_size,
         cloud_endpoints=tuple(
-            make_zmq_path(
+            make_lwd_zmq_path(
                 "tcp",
                 c.cloud.addr,
                 c.cloud.ctrl_port,
