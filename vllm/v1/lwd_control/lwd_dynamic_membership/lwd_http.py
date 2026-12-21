@@ -116,7 +116,10 @@ def create_lwd_dynamic_membership_app(
             parsed = await parse(request)
             previous = cloud.status(parsed).status
             state = cloud.release(parsed)
-            if on_release is not None and previous is not LwdSessionState.DRAINING:
+            if on_release is not None and previous not in (
+                LwdSessionState.DRAINING,
+                LwdSessionState.DOWN,
+            ):
                 _submit(on_release, parsed).add_done_callback(_report_builder_result)
         except (ValueError, LwdMembershipError) as exc:
             return _error(exc)
@@ -132,6 +135,7 @@ def _create_lwd_internal_membership_app(
     on_release: LwdMembershipCallback | None,
     on_ready: LwdReadyCallback | None,
     on_released: LwdReleasedCallback | None,
+    on_timeout: Callable[[LwdDPReport], Any] | None = None,
 ) -> FastAPI:
     app = FastAPI()
 
@@ -185,6 +189,12 @@ def _create_lwd_internal_membership_app(
             return _error(ValueError("release reporting is not configured"))
         return await report(request, on_released)
 
+    @app.post("/v1/lwd/internal/connections/timeout")
+    async def timeout(request: Request) -> JSONResponse:
+        if on_timeout is None:
+            return _error(ValueError("timeout reporting is not configured"))
+        return await report(request, on_timeout)
+
     return app
 
 
@@ -197,6 +207,7 @@ def mount_lwd_dynamic_membership(
     on_release: LwdMembershipCallback | None = None,
     on_ready: LwdReadyCallback | None = None,
     on_released: LwdReleasedCallback | None = None,
+    on_timeout: Callable[[LwdDPReport], Any] | None = None,
 ) -> None:
     if dp_idx == 0:
         membership_app = create_lwd_dynamic_membership_app(
@@ -204,10 +215,10 @@ def mount_lwd_dynamic_membership(
         )
         app.include_router(membership_app.router)
         membership_app = _create_lwd_internal_membership_app(
-            None, None, on_ready, on_released
+            None, None, on_ready, on_released, on_timeout
         )
     else:
         membership_app = _create_lwd_internal_membership_app(
-            on_prepare, on_release, on_ready, on_released
+            on_prepare, on_release, on_ready, on_released, on_timeout
         )
     app.include_router(membership_app.router)

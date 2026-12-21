@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from vllm.logger import init_logger
-from vllm.lwd_logger import lwd_logger
+from vllm.lwd_logger import lwd_file_logger, lwd_logger
 from vllm.v1.lwd_comm.data_comm import uct as _u
 from vllm.v1.lwd_comm.data_comm.uct import (
     UCS_THREAD_MODE_SERIALIZED,
@@ -349,7 +349,7 @@ class UctLink:
             # error level on purpose: this is the exact device string that
             # reaches uct_ib_device_find_port (ib_iface.c:1717) -- the
             # "failed to find port" error prints this very name
-            lwd_logger.info(
+            lwd_file_logger.info(
                 "[uct][iface-open] md=%s tl=%r dev=%r (from resource "
                 "discovery; ':port' suffix included is expected)",
                 "shared" if self._md_shared else "own",
@@ -386,7 +386,7 @@ class UctLink:
                     f"uct_iface_open({self.dev_name}/{self.tl_name}) failed "
                     f"{_u.status_name(rc)}"
                 )
-            lwd_logger.info(
+            lwd_file_logger.info(
                 "[uct][iface-open] dev=%r tl=%r OK",
                 self.dev_name,
                 tl_name,
@@ -456,7 +456,7 @@ class UctLink:
         )
         self.n_eps = self.n_lanes
         self.n_eps_eff = self.n_eps
-        lwd_logger.info(
+        lwd_file_logger.info(
             "[uct][iface-attr] dev=%r flags=%#x cap.am_max_bcopy=%d "
             "cap.put_max_zcopy=%d cap.put_align_mtu=%d "
             "addr_len(dev/iface/ep)=%d/%d/%d "
@@ -493,7 +493,7 @@ class UctLink:
                 _u.status_name(rc),
             )
             raise RuntimeError(f"uct_iface_set_am_handler failed {_u.status_name(rc)}")
-        lwd_logger.info("[uct][am-handler] dev=%r id=%d OK", self.dev_name, _AM_ID)
+        lwd_file_logger.info("[uct][am-handler] dev=%r id=%d OK", self.dev_name, _AM_ID)
 
         # create the eps: lane i rides path i (UCP's dev_count scheme,
         # wireup/select.c:1926) -- n_eps <= n_paths always, so the index
@@ -532,7 +532,7 @@ class UctLink:
                 raise RuntimeError(f"uct_ep_get_address failed {_u.status_name(rc)}")
             self._ep_addrs.append(ep_addr)
         self._ep = self._eps[0]
-        lwd_logger.info(
+        lwd_file_logger.info(
             "[uct][ep-create] dev=%r created %d ep(s) = min(UCX_MAX_RNDV_LANES, "
             "dev_num_paths=%d); ep i rides path i; AM/control rides ep[0], "
             "put stripes across all",
@@ -562,7 +562,7 @@ class UctLink:
             if rc != _u._UCS_OK:
                 self.close()
                 raise RuntimeError(f"uct_iface_get_address failed {_u.status_name(rc)}")
-        lwd_logger.info(
+        lwd_file_logger.info(
             "[uct][addr] dev=%r addresses captured (dev %d B, %d x ep %d B) "
             "-- UctLink construction complete",
             self.dev_name,
@@ -613,7 +613,7 @@ class UctLink:
                     _u.status_name(rc),
                 )
                 raise RuntimeError(f"uct_ep_connect_to_ep failed {_u.status_name(rc)}")
-            lwd_logger.info(
+            lwd_file_logger.info(
                 "[uct][connect] dev=%r ep=%d/%d connect_to_ep OK (RC QP transitioned)",
                 self.dev_name,
                 i,
@@ -676,7 +676,7 @@ class UctLink:
             self.block_addr[blk.index] = blk.addr
             caps += struct.pack("!QI", blk.addr, self._rkey_packed_size) + rkey
             n_ok += 1
-        lwd_logger.info(
+        lwd_file_logger.info(
             "[uct][mem-reg] dev=%r registered %d block(s) x %d bytes "
             "(rkey_packed_size=%d, caps %d bytes)",
             self.dev_name,
@@ -749,7 +749,7 @@ class UctLink:
             return None
         blob = bytes(rkey_buf.raw)
         self._target_regs[key] = (memh, blob)
-        lwd_logger.info(
+        lwd_file_logger.info(
             "[uct][tgt-reg] dev=%r consumer buffer %#x+%d registered "
             "(rkey %d B, cache %d)",
             self.dev_name,

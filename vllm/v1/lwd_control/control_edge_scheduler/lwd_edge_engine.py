@@ -25,10 +25,16 @@ from typing import Any
 
 from vllm.config.lwd import LwdConnectionId, LwdTopologyIncrement
 from vllm.config.lwd.topology import LwdDPConnection
-from vllm.lwd_logger import lwd_logger
+from vllm.exceptions import VLLMValidationError
+from vllm.lwd_logger import lwd_file_logger, lwd_logger
 from vllm.outputs import RequestError
 from vllm.utils.network_utils import make_zmq_path
-from vllm.v1.engine import EngineCoreOutputs, EngineCoreRequestType, FinishReason
+from vllm.v1.engine import (
+    EngineCoreOutputs,
+    EngineCoreRequest,
+    EngineCoreRequestType,
+    FinishReason,
+)
 from vllm.v1.lwd_control.control_edge_scheduler.lwd_coord_client import (
     LwdCoordClient,
 )
@@ -131,6 +137,19 @@ _LWD_SEND_RETRY_STEPS = 5
 _LWD_SEND_RETRY_INTERVAL_S = 0.2
 
 
+class _LwdHeartbeatSweepTick:
+    """`WAKEUP` payload: the IO-thread liveness driver says a silence
+    verdict is due on an engine that may be idle; the engine thread (the
+    single writer) runs the sweep."""
+
+
+_LWD_HEARTBEAT_SWEEP_TICK = _LwdHeartbeatSweepTick()
+
+
+class LwdUnsupportedRequestError(VLLMValidationError):
+    """The edge cannot honor a requested capability."""
+
+
 class LwdEdgeEngineCore(LwdBaseEngineCore):
     """Edge PO engine: control plane to every cloud DP rank, cloud limits
     check and native stepping."""
@@ -161,7 +180,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         )
         self._lwd_cloud_params: dict[LwdConnectionId, LwdCloudParamsNotify] = {}
         gateway = self.lwd_config.topology.gateway
-        lwd_logger.info(
+        lwd_file_logger.info(
             "[LWD] coordination mode=%s gateway_url=%s",
             "gateway" if gateway.enabled else "direct",
             gateway.url if gateway.enabled else "-",
@@ -198,6 +217,13 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             )
         )
         self._lwd_heartbeat.subscribe(self._lwd_apply_silent_clouds)
+        # The IO-thread liveness driver's outstanding-tick flag: the IO
+        # thread sets it before queueing, the engine thread clears it when
+        # the tick is handled, so at most one sweep tick waits in the
+        # input queue per due verdict (see _lwd_on_control_io_tick). Must
+        # exist before the plane starts — its IO thread calls the driver
+        # from the very first tick.
+        self._lwd_sweep_tick_queued = False
         # Adopted-cloud state must exist before the control plane starts:
         # a cloud's scheduling limits can arrive mid-assembly (the startup
         # wait below is exactly that arrival), and the params handler
@@ -211,7 +237,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         # NOTHING (no io loop yet), so a request sent during it produces
         # zero engine logs by design — this line is how you tell that
         # state apart from a stuck engine thread.
-        lwd_logger.info(
+        lwd_file_logger.info(
             "[edge] waiting for cloud handshakes: %d planned connections "
             "(timeout %.0fs)",
             len(self.lwd_config.connections),
@@ -266,7 +292,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             self._lwd_dynamic_connector, self._lwd_dynamic_service = (
                 lwd_start_edge_discovery(self)
             )
-        lwd_logger.info(
+        lwd_file_logger.info(
             "[edge] engine assembled: %d cloud DP ranks, native batch-queue "
             "stepping depth=%d",
             len(self._lwd_clouds),
@@ -612,7 +638,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                 f"cloud={remote}; a mismatch makes the cloud hold prefills "
                 "behind decodes forever, so start both sides with the same values"
             )
-        lwd_logger.info("[cloud-params] %s limits verified: %s", dp_idx, local)
+        lwd_file_logger.info("[cloud-params] %s limits verified: %s", dp_idx, local)
 
     def _lwd_send_to_cloud(
         self,
@@ -665,6 +691,33 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
     # ------------------------------------------------------------------ #
     # Engine interface overrides                                         #
     # ------------------------------------------------------------------ #
+    def preprocess_add_request(self, request: EngineCoreRequest) -> tuple[Request, int]:
+        # Reject unsupported parameters on the request-scoped input path,
+        # before the engine loop can probe a cloud or enqueue the request.
+        params = request.sampling_params
+        if params is not None:
+            unsupported = [
+                name
+                for name in ("logit_bias", "allowed_token_ids", "logprobs")
+                if getattr(params, name) is not None
+            ]
+            if unsupported:
+                raise LwdUnsupportedRequestError(
+                    "[LWD] prefill-only mode does not support sampling "
+                    f"param(s) {', '.join(unsupported)}"
+                )
+        return super().preprocess_add_request(request)
+
+    def _handle_request_validation_error(
+        self, request: EngineCoreRequest, error: VLLMValidationError
+    ) -> None:
+        if not isinstance(error, LwdUnsupportedRequestError):
+            return super()._handle_request_validation_error(request, error)
+        lwd_logger.error(
+            "[Lwd][edge] request rejected req=%s: %s", request.request_id, error
+        )
+        self._send_request_validation_error(request, error)
+
     def add_request(self, request: Request, _request_wave: int = 0) -> None:
         lwd_logger.info(
             "[edge] request received req=%s tokens=%d (admit + announce)",
@@ -776,6 +829,23 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
     def _lwd_enqueue_request(self, request: Request) -> None:
         super().add_request(request)
 
+    def _lwd_on_control_io_tick(self) -> None:
+        """Control-plane IO thread, ~100ms: queue ONE sweep tick when the
+        monitor says a silence verdict is due and none is queued. The
+        step head only sweeps while the engine works, so without this
+        driver an idle edge would never judge a killed cloud — the
+        live-staleness gate still protects the first request, but the
+        verdict, its logs and the teardown would wait for traffic.
+        The tick itself is silent: the monitor logs only on a silence or
+        recovery transition, and stops requesting ticks once the transition
+        is recorded."""
+        if self._lwd_sweep_tick_queued or not self._lwd_heartbeat.pending_silence():
+            return
+        self._lwd_sweep_tick_queued = True
+        self.input_queue.put_nowait(
+            (EngineCoreRequestType.WAKEUP, _LWD_HEARTBEAT_SWEEP_TICK)
+        )
+
     def _handle_client_request(
         self, request_type: EngineCoreRequestType, request: Any
     ) -> None:
@@ -786,6 +856,16 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             return
         control = getattr(self, "_lwd_prefix_control", None)
         if control is not None and control.handle_client_request(request_type, request):
+            return
+        if request_type == EngineCoreRequestType.WAKEUP and isinstance(
+            request, _LwdHeartbeatSweepTick
+        ):
+            # Engine thread: run the sweep the idle engine would otherwise
+            # wait a step for. The flag clears BEFORE the sweep — a
+            # rate-limited sweep leaves the verdict pending and the IO
+            # thread re-queues on its next tick.
+            self._lwd_sweep_tick_queued = False
+            self._lwd_heartbeat.sweep()
             return
         if request_type == EngineCoreRequestType.WAKEUP and isinstance(
             request, LwdRefillNotify
@@ -1139,7 +1219,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         """Announce the request to one cloud DP rank, packing the sampling
         fields from the shared table."""
         sampling_params = request.sampling_params
-        assert sampling_params is not None, "admission rejects pooling requests"
+        assert sampling_params is not None, "LWD generation requires sampling_params"
         values: dict[str, Any] = {
             f: getattr(sampling_params, f) for f in LWD_SAMPLING_DEFAULTS
         }

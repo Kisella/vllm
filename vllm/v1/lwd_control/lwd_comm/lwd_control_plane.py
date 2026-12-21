@@ -28,7 +28,7 @@ import msgspec
 import zmq
 
 from vllm.config.lwd.topology import LwdConnectionId, LwdControlPlaneConfig
-from vllm.lwd_logger import lwd_logger
+from vllm.lwd_logger import lwd_file_logger, lwd_logger
 from vllm.v1.lwd_control.lwd_comm.lwd_handshake import (
     LwdCloudHandshake,
     LwdCloudHandshakeDecision,
@@ -101,6 +101,11 @@ class LwdControlListener(Protocol):
 
     def on_fatal(self, reason: str) -> None:
         """The IO thread crashed; the plane has stopped."""
+
+    def on_tick(self) -> None:
+        """One IO loop pass completed (~``_LWD_IO_POLL_TICK_MS`` cadence).
+        A periodic poll point for engine hooks; must neither block nor
+        raise."""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -391,7 +396,9 @@ class LwdControlPlane(ABC):
             self._opened.set()
             return
         self._opened.set()
-        lwd_logger.info("[LWD][control-plane] %s opened %s", self._label, self.endpoint)
+        lwd_file_logger.info(
+            "[LWD][control-plane] %s opened %s", self._label, self.endpoint
+        )
         try:
             self._io_loop(transport, outbound)
         except Exception as e:
@@ -415,7 +422,7 @@ class LwdControlPlane(ABC):
             outbound.close(linger=0)
             raise
         tos = self.spec.ctrl_tos
-        lwd_logger.info(
+        lwd_file_logger.info(
             "[LWD][qos] %s ctrl_plane links %s",
             self._label,
             "unmarked"
@@ -441,6 +448,10 @@ class LwdControlPlane(ABC):
                 return
             self._drain_pending(transport, poller)
             self._on_tick(transport, time.monotonic())
+            # The engine-side periodic poll point: after the plane-role
+            # tick, so a role hook never runs behind the listener hook.
+            assert self._listener is not None
+            self._listener.on_tick()
             if lwd_observability.enabled:
                 lwd_observability.heartbeat("control_io", state="poll")
 
@@ -781,7 +792,7 @@ class LwdEdgeControlPlane(LwdControlPlane):
             self.spec.config.hello_retry_interval_s,
             self.spec.runner_kind,
         )
-        lwd_logger.info(
+        lwd_file_logger.info(
             "control plane %s: link %d added to %s (connection %s); handshake retrying",
             self._label,
             index,
@@ -982,7 +993,7 @@ class LwdEdgeControlPlane(LwdControlPlane):
             cloud = handshake.cloud
             if cloud is None or cloud in self._registered_peers:
                 continue
-            lwd_logger.info(
+            lwd_file_logger.info(
                 "[LWD][control-plane] %s: accepted by cloud %s, session %s",
                 self._label,
                 cloud,
@@ -1051,7 +1062,7 @@ class LwdEdgeControlPlane(LwdControlPlane):
             handshake.on_hello_sent(now)
             self._num_hellos_sent += 1
             if self._num_hellos_sent == 1:
-                lwd_logger.info(
+                lwd_file_logger.info(
                     "[LWD][control-plane] %s: hello sent to %s",
                     self._label,
                     self._endpoints,
@@ -1119,7 +1130,7 @@ class LwdCloudControlPlane(LwdControlPlane):
         with self._state_lock:
             decision = self._handshake.on_hello(identity, msg)
             if decision.registered is not None:
-                lwd_logger.info(
+                lwd_file_logger.info(
                     "[LWD][control-plane] %s: registered edge %s, session %s",
                     self._label,
                     decision.registered,

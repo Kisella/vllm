@@ -28,7 +28,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from vllm.config.lwd import LwdConnectionId
-from vllm.lwd_logger import lwd_logger
+from vllm.lwd_logger import lwd_file_logger, lwd_logger
 from vllm.v1.core.sched.output import (
     LwdBatch,
     LwdBatchType,
@@ -175,7 +175,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         # max_num_seqs is one cloud DP's seat count (the handshake rejects a
         # mismatch), so the edge serves that many per connection and this
         # product is the concurrency the deployment actually offers.
-        lwd_logger.info(
+        lwd_file_logger.info(
             "[edge-sched] seats: %d per connection x %d connections = %d",
             self.max_num_running_reqs,
             len(connections),
@@ -1277,10 +1277,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                 self.lwd_model_family.release(request_id)
 
     def _lwd_validate_request(self, request: Request) -> None:
-        """Mode boundary validation (edge capability surface): reject
-        client-provided prompt_embeds/pooling/sampling params not carried
-        on the wire; violations raise ValueError and are rejected before
-        enqueueing."""
+        """Validate client-provided embeddings and multimodal inputs."""
         if request.prompt_embeds is not None:
             raise ValueError(
                 f"[LWD] prefill-only mode does not accept client-provided "
@@ -1288,28 +1285,6 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                 "is the embedding owner"
             )
         self._lwd_validate_mm_request(request)
-        if request.pooling_params is not None:
-            raise ValueError(
-                "[LWD] prefill-only mode does not support pooling requests "
-                f"(request {request.request_id})"
-            )
-        sp = request.sampling_params
-        unsupported = [
-            name
-            for name, value in (
-                ("logit_bias", sp.logit_bias),
-                ("allowed_token_ids", sp.allowed_token_ids),
-                ("logprobs", sp.logprobs),
-            )
-            if value is not None
-        ]
-        if unsupported:
-            raise ValueError(
-                "[LWD] prefill-only mode does not support sampling "
-                f"param(s) {', '.join(unsupported)} "
-                f"(request {request.request_id}): not carried on the "
-                "edge->cloud wire, cloud would silently sample without them"
-            )
 
     def _lwd_validate_mm_request(self, request: Request) -> None:
         """Multimodal allowlist: image only (the merge/mrope chain is
