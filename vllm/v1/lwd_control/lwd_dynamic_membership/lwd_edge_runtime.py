@@ -13,11 +13,6 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from vllm.v1.lwd_control.lwd_comm.lwd_source_addr import (
-    lwd_ctrl_dp_source,
-    lwd_ctrl_http_source,
-)
-
 from .lwd_discovery import (
     LwdCloudScanner,
     LwdEdgeDiscovery,
@@ -84,6 +79,8 @@ class LwdEdgeParamsReady:
 class LwdEdgeRuntimeAdapter:
     """Calls real Engine/Worker objects only from the Engine thread."""
 
+    _runtime_label = "dynamic"
+
     def __init__(
         self,
         engine: LwdEdgeEngineCore,
@@ -102,6 +99,9 @@ class LwdEdgeRuntimeAdapter:
         name = self._engine.lwd_config.instance.name
         assert name is not None
         return name
+
+    def _runtime_key(self, connection_id: LwdConnectionKey) -> tuple[int | str, int]:
+        return (connection_id.cloud_name, connection_id.dp_idx)
 
     def build_connection(self, command: LwdEdgeCommand) -> LwdDPConnection:
         key = command.key
@@ -135,8 +135,8 @@ class LwdEdgeRuntimeAdapter:
         self._require_one_worker("wait", connection.connection_id, results)
         return True
 
-    @staticmethod
     def _require_one_worker(
+        self,
         operation: str,
         connection_id: LwdConnectionId,
         results: list[Any],
@@ -148,13 +148,15 @@ class LwdEdgeRuntimeAdapter:
             result not in (None, True) for result in results
         ):
             raise RuntimeError(
-                f"[LWD] dynamic Host {operation} for {connection_id} requires "
+                f"[LWD] {self._runtime_label} Host {operation} for {connection_id} "
+                "requires "
                 f"exactly one Worker endpoint; results={results!r}"
             )
 
     def start_control(self, connection: LwdDPConnection, request: Any) -> None:
         from vllm.v1.lwd_control.lwd_comm.lwd_control_plane import LwdEdgeControlPlane
         from vllm.v1.lwd_control.lwd_comm.lwd_link_protocol import LwdLinkRegistration
+        from vllm.v1.lwd_control.lwd_comm.lwd_source_addr import lwd_ctrl_dp_source
 
         plane = self._engine._lwd_control_plane
         assert isinstance(plane, LwdEdgeControlPlane)
@@ -183,7 +185,7 @@ class LwdEdgeRuntimeAdapter:
         )
 
     def open_route(self, connection_id: LwdConnectionKey) -> None:
-        runtime_key = (connection_id.cloud_name, connection_id.dp_idx)
+        runtime_key = self._runtime_key(connection_id)
         connection = self._engine._lwd_runtime_connections[runtime_key]
         real_id = connection.connection_id
         params = self._engine._lwd_cloud_params.get(real_id)
@@ -229,7 +231,7 @@ class LwdEdgeRuntimeAdapter:
 
     def begin_release(self, connection_id: LwdConnectionKey) -> None:
         real_id = self._connection_id(connection_id)
-        runtime_key = (connection_id.cloud_name, connection_id.dp_idx)
+        runtime_key = self._runtime_key(connection_id)
         self._engine._lwd_draining_connections.add(runtime_key)
         self._engine._lwd_serviceable_connections.discard(runtime_key)
         request_ids = self._engine.scheduler.lwd_begin_connection_release(real_id)
@@ -252,7 +254,7 @@ class LwdEdgeRuntimeAdapter:
         if not done.wait(30.0):
             raise TimeoutError(f"[LWD] control link removal timed out: {real_id}")
         self._engine.scheduler.lwd_finish_connection_release(real_id)
-        runtime_key = (connection_id.cloud_name, connection_id.dp_idx)
+        runtime_key = self._runtime_key(connection_id)
         self._engine._lwd_runtime_connections.pop(runtime_key, None)
         self._engine._lwd_serviceable_connections.discard(runtime_key)
         self._engine._lwd_cloud_params.pop(real_id, None)
@@ -264,7 +266,7 @@ class LwdEdgeRuntimeAdapter:
 
     def _connection_id(self, connection_id: LwdConnectionKey) -> LwdConnectionId:
         connection = self._engine._lwd_runtime_connections.get(
-            (connection_id.cloud_name, connection_id.dp_idx)
+            self._runtime_key(connection_id)
         )
         if connection is not None:
             return connection.connection_id
@@ -299,6 +301,8 @@ def lwd_start_edge_discovery(
     # Bind the edge's control-plane source IP on every discovery/driver
     # HTTP egress (policy routing): one source only exists while every DP
     # of the instance shares one addr — distinct addrs stay unbound.
+    from vllm.v1.lwd_control.lwd_comm.lwd_source_addr import lwd_ctrl_http_source
+
     source_addr = lwd_ctrl_http_source(engine.lwd_config)
     driver = LwdEdgeConnectionDriver(
         submit,
