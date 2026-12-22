@@ -30,6 +30,7 @@ from vllm.distributed.lwd.lwd_payload_scrambler import lwd_register_scramble_pee
 from vllm.exceptions import VLLMValidationError
 from vllm.lwd_logger import lwd_file_logger, lwd_logger
 from vllm.outputs import RequestError
+from vllm.v1.core.sched.output import LwdBatchType
 from vllm.v1.engine import (
     EngineCoreOutputs,
     EngineCoreRequest,
@@ -60,6 +61,7 @@ from vllm.v1.lwd_control.control_edge_scheduler.lwd_heartbeat import (
 from vllm.v1.lwd_control.control_scheduler.lwd_base_engine import (
     LwdBaseEngineCore,
 )
+from vllm.v1.lwd_control.control_scheduler.lwd_base_scheduler import LwdReqPhase
 from vllm.v1.lwd_control.lwd_comm.lwd_control_plane import (
     LwdEdgeControlPlane,
     LwdPeerNotRegisteredError,
@@ -105,6 +107,11 @@ from vllm.v1.lwd_control.lwd_dynamic_membership.lwd_edge_runtime import (
 from vllm.v1.lwd_control.lwd_exceptions import LwdTransferFailedError
 from vllm.v1.lwd_observability import lwd_observability
 from vllm.v1.request import Request
+from vllm.v1.worker.lwd_edge.lwd_edge_mm_cache import (
+    LWD_MM_HASH_CACHE_MAX_BYTES,
+    request_vision_tokens,
+    vision_token_bytes,
+)
 
 # Device comm reserves the last of three slots for UNEMBED when DOWN is
 # pending. Without DOWN, EMBED can use all three.
@@ -229,7 +236,26 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             processor_fingerprint=self._lwd_processor_fingerprint,
         )
         self._lwd_probe_chains: dict[str, list[bytes]] = {}
-        self._lwd_rejection_reasons: dict[str, tuple[int, str]] = {}
+        self._lwd_rejection_reasons: dict[str, tuple[int, str, str]] = {}
+        # Bytes one vision token costs in the edge encoder cache; admission
+        # refuses a request whose media does not fit next to the live set.
+        self._lwd_mm_token_bytes: int | None = vision_token_bytes(
+            self.vllm_config.model_config.hf_config,
+            self.vllm_config.model_config.dtype,
+        )
+        if self._lwd_mm_token_bytes is None:
+            lwd_logger.warning(
+                "[LWD] encoder cache byte budget not enforced: the vision "
+                "config does not expose out_hidden_size"
+            )
+        else:
+            lwd_logger.info(
+                "[LWD] encoder cache budget %d bytes = %d vision tokens "
+                "(%d bytes per token)",
+                LWD_MM_HASH_CACHE_MAX_BYTES,
+                LWD_MM_HASH_CACHE_MAX_BYTES // self._lwd_mm_token_bytes,
+                self._lwd_mm_token_bytes,
+            )
         self.scheduler.lwd_on_finish = self._lwd_finish_request
         self.scheduler.lwd_has_pending = lambda: (
             self._lwd_probe_manager.pending
@@ -792,6 +818,20 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                 request.request_id, request.client_index, gate_reason
             )
             return
+        budget_reason = self._lwd_mm_budget_reason(request)
+        if budget_reason is not None:
+            lwd_logger.error(
+                "[edge-route] rejected req=%s reason=%s",
+                request.request_id,
+                budget_reason,
+            )
+            self._lwd_send_rejection(
+                request.request_id,
+                request.client_index,
+                budget_reason,
+                code="mm_budget_exceeded",
+            )
+            return
         if request.abort_immediately:
             self._lwd_add_request_after_probe(request)
             return
@@ -808,16 +848,25 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         self._lwd_add_request_after_probe(request)
 
     def _lwd_send_rejection(
-        self, request_id: str, client_index: int, reason: str
+        self,
+        request_id: str,
+        client_index: int,
+        reason: str,
+        code: str = "cloud_unavailable",
     ) -> None:
         self._send_finish_outputs_to_client(
             [request_id],
             client_index,
             FinishReason.ERROR,
-            RequestError(code="cloud_unavailable", message=reason, retryable=True),
+            RequestError(code=code, message=reason, retryable=True),
         )
 
-    def _lwd_reject_after_enqueue(self, request: Request, reason: str) -> None:
+    def _lwd_reject_after_enqueue(
+        self,
+        request: Request,
+        reason: str,
+        code: str = "cloud_unavailable",
+    ) -> None:
         """Reject on the next step, after the caller's single native enqueue.
 
         Finishing here as well would complete the request before it exists in
@@ -827,6 +876,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         self._lwd_rejection_reasons[request.request_id] = (
             request.client_index,
             reason,
+            code,
         )
         lwd_logger.error(
             "[edge-route] rejected req=%s reason=%s", request.request_id, reason
@@ -843,6 +893,13 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             # The probe can complete after its cloud went silent. Recheck the
             # gate here; the primary check remains at the add_request entry.
             self._lwd_reject_after_enqueue(request, gate_reason)
+            return
+        budget_reason = self._lwd_mm_budget_reason(request)
+        if budget_reason is not None:
+            # The live set can grow while the probe is in flight.
+            self._lwd_reject_after_enqueue(
+                request, budget_reason, code="mm_budget_exceeded"
+            )
             return
         try:
             dp_idx = self.scheduler.lwd_admit_request(request, preferred)
@@ -1008,6 +1065,10 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                 # rewind; the edge cannot see that here and those R rows go
                 # unconsumed.)
                 request.lwd_speculative_hit = hit
+                # The request runs before READY, so the probe hit is the only
+                # figure available for its first output; READY overwrites it
+                # when it lands first.
+                self.scheduler.lwd_edge_record_prefix_hit(request, hit)
                 hit -= min(hit, control.replay_tokens)
                 request.lwd_speculative_prefix = True
                 request.lwd_speculative_start = hit
@@ -1150,6 +1211,77 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         # Empty outputs: the batch produced nothing, but the engine keeps
         # stepping. Matches the step_with_batch_queue return contract.
         return {}, False
+
+    def _lwd_mm_budget_reason(self, request: Request) -> str | None:
+        """Encoder-cache byte budget: None admits, a reason rejects.
+
+        The worker never evicts entries a live request still references, so
+        the cache only stays inside its budget if admission keeps the
+        committed set inside it: the requests still in PREFILL, the prefix
+        waiters that already passed admission and enqueue on READY (they are
+        not in ``scheduler.requests`` yet), and the requests whose dispatched
+        chunks are still queued -- the scheduler already counts those as past
+        PREFILL, but the worker has not run the chunk that releases their
+        entries. A request that adds no encoder-cache bytes of its own (text
+        only, or prompt embeds) is never refused for someone else's media.
+        """
+        token_bytes = self._lwd_mm_token_bytes
+        if token_bytes is None:
+            return None
+        needed = request_vision_tokens(request) * token_bytes
+        if needed == 0:
+            return None
+        committed = {
+            req_id: other
+            for req_id, other in self.scheduler.requests.items()
+            if req_id != request.request_id
+            and not other.is_finished()
+            and self.scheduler._lwd_req_phase(other) is LwdReqPhase.PREFILL
+        }
+        control = getattr(self, "_lwd_prefix_control", None)
+        if control is not None:
+            for req_id, (waiter, _timer) in control.pending.items():
+                # A speculative waiter is enqueued already: the phase filter
+                # above decided whether it counts.
+                if req_id == request.request_id:
+                    continue
+                if req_id in self.scheduler.requests:
+                    continue
+                committed[req_id] = waiter
+        # Snapshot: admission and step_with_batch_queue share the engine
+        # thread, the tuple only guards against a future caller. Assembly
+        # always installs a deque; tolerate the attribute being absent or
+        # None so the check never becomes the thing that kills the engine.
+        for _future, scheduler_output, _exec_future in tuple(
+            getattr(self, "batch_queue", None) or ()
+        ):
+            lwd_batch = getattr(scheduler_output, "lwd_batch", None)
+            if lwd_batch is None:
+                continue
+            if lwd_batch.batch_type is not LwdBatchType.LWD_EMBED:
+                continue
+            meta = lwd_batch.batch_meta
+            if meta is None:
+                continue
+            for req_id in meta.req_ids:
+                if req_id in committed or req_id == request.request_id:
+                    continue
+                if req_id in meta.aborted_req_ids:
+                    continue
+                queued = self.scheduler.requests.get(req_id)
+                if queued is None or queued.is_finished():
+                    continue
+                committed[req_id] = queued
+        live = sum(
+            request_vision_tokens(other) * token_bytes for other in committed.values()
+        )
+        if needed + live <= LWD_MM_HASH_CACHE_MAX_BYTES:
+            return None
+        return (
+            f"edge encoder cache budget exceeded: this request needs "
+            f"{needed} bytes, the committed requests hold {live}, the budget "
+            f"is {LWD_MM_HASH_CACHE_MAX_BYTES}"
+        )
 
     def _lwd_gate_reason(self, request: Request) -> str | None:
         """Admission gate: None admits, a reason rejects. The request's
