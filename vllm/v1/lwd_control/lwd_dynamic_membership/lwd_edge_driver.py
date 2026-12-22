@@ -151,9 +151,15 @@ class LwdEdgeRuntimeConnector:
         if key in self._releasing:
             self._release_waiters.setdefault(key, []).append(command)
             return
+        # The first release command drains the whole cloud at once. A DP whose
+        # own release already completed must not be drained again: nothing
+        # would clear that mark afterwards, and the edge would drop the params
+        # of the cloud's next session on that DP.
         for connection_id in command.descriptor.connection_keys(
             command.request.edge_name
         ):
+            if (connection_id, command.request.session) in self._released:
+                continue
             self._runtime.begin_release(connection_id)
         self._retired[key] = command.request.session
         self._releasing[key] = command
