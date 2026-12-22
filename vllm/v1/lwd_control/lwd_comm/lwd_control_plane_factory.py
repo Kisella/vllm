@@ -159,7 +159,7 @@ def _lwd_edge_spec(
     One edge process serves every DP connection of its instance: link i
     connects to the cloud DP rank of DP index i.
     """
-    connections = sorted(lwd_config.connections, key=lambda c: c.connection_id)
+    connections = sorted(lwd_config.initial_connections, key=lambda c: c.connection_id)
     cloud_dp_sizes = {cloud.id: len(cloud.dp) for cloud in lwd_config.topology.clouds}
     return LwdEdgeControlPlaneSpec(
         instance_id=(
@@ -178,6 +178,7 @@ def _lwd_edge_spec(
         cloud_dp_sizes=tuple(
             cloud_dp_sizes[c.connection_id.cloud_id] for c in connections
         ),
+        runtime_links=lwd_config.topology.is_static_edge_share_plan,
         config=lwd_config.topology.control_plane,
         runner_kind=runner_kind,
         ctrl_tos=lwd_ctrl_tos(lwd_config),

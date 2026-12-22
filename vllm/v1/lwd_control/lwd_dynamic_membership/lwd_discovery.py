@@ -37,6 +37,29 @@ LwdJsonGetter = Callable[[str, int, str, float], Mapping[str, Any]]
 LwdJsonPoster = Callable[[str, int, str, Mapping[str, Any], float], Mapping[str, Any]]
 
 
+def lwd_read_cloud_descriptor(
+    addr: str,
+    port: int,
+    timeout: float,
+    get_json: LwdJsonGetter,
+    *,
+    verify_discovery_endpoint: bool = False,
+) -> LwdCloudDescriptor:
+    raw = get_json(addr, port, "/v1/lwd/discovery", timeout)
+    if set(raw) != set(LwdCloudDescriptor.discovery_fields):
+        raise ValueError("[LWD] invalid cloud discovery response")
+    if verify_discovery_endpoint and (
+        raw["coord_addr"] != addr or raw["coord_port"] != port
+    ):
+        raise ValueError("[LWD] cloud discovery endpoint mismatch")
+    described = get_json(addr, port, "/v1/lwd/descriptor", timeout)
+    descriptor = LwdCloudDescriptor.from_dict(described)
+    for field in LwdCloudDescriptor.discovery_fields:
+        if raw[field] != getattr(descriptor, field):
+            raise ValueError("[LWD] discovery and descriptor responses conflict")
+    return descriptor
+
+
 class LwdCloudScanner:
     def __init__(self, discovery: LwdDiscovery, get_json: LwdJsonGetter) -> None:
         self._discovery = discovery
@@ -83,21 +106,16 @@ class LwdCloudScanner:
 
     def _describe(self, target: tuple[str, int]) -> LwdCloudDescriptor | None:
         addr, port = target
-        timeout = self._discovery.connect_timeout
         try:
-            raw = self._get_json(addr, port, "/v1/lwd/discovery", timeout)
-            if set(raw) != set(LwdCloudDescriptor.discovery_fields):
-                raise ValueError("[LWD] invalid cloud discovery response")
-            if raw["coord_addr"] != addr or raw["coord_port"] != port:
-                raise ValueError("[LWD] cloud discovery endpoint mismatch")
-            described = self._get_json(addr, port, "/v1/lwd/descriptor", timeout)
+            return lwd_read_cloud_descriptor(
+                addr,
+                port,
+                self._discovery.connect_timeout,
+                self._get_json,
+                verify_discovery_endpoint=True,
+            )
         except (OSError, TimeoutError):
             return None
-        descriptor = LwdCloudDescriptor.from_dict(described)
-        for field in LwdCloudDescriptor.discovery_fields:
-            if raw[field] != getattr(descriptor, field):
-                raise ValueError("[LWD] discovery and descriptor responses conflict")
-        return descriptor
 
 
 def lwd_get_json(addr: str, port: int, path: str, timeout: float) -> Mapping[str, Any]:
@@ -382,6 +400,16 @@ class LwdEdgeDiscovery:
             for endpoint in view.descriptor.dp
         )
 
+    def has_local_link_state(self, cloud_name: str) -> bool:
+        """Whether discovery still owns membership or retry/release state."""
+        return (
+            self._membership.view(cloud_name) is not None
+            or cloud_name in self._sessions
+            or cloud_name in self._releasing
+            or cloud_name in self._next_preconnect_at
+            or cloud_name in self._release_retry_after
+        )
+
     def _preconnect(self, descriptor: LwdCloudDescriptor) -> None:
         current = self._membership.view(descriptor.cloud_name)
         if current is not None and current.descriptor != descriptor:
@@ -453,16 +481,25 @@ class LwdEdgeDiscoveryService:
         self._scan_interval_s = scan_interval_s
         self._missing_retry_max_seconds = missing_retry_max_seconds
         self._stop = threading.Event()
-        self._thread = threading.Thread(
+        self._lifecycle_lock = threading.Lock()
+        self._thread = self._new_thread()
+
+    def _new_thread(self) -> threading.Thread:
+        return threading.Thread(
             target=self._run, name="lwd-edge-discovery", daemon=True
         )
 
     def start(self) -> None:
-        self._thread.start()
+        with self._lifecycle_lock:
+            if not self._thread.is_alive():
+                self._thread.start()
 
     def _run(self) -> None:
         interval = self._scan_interval_s
-        while not self._stop.is_set():
+        while True:
+            with self._lifecycle_lock:
+                if self._stop.is_set():
+                    return
             try:
                 self._discovery.run_once()
                 interval = self._scan_interval_s
@@ -476,6 +513,18 @@ class LwdEdgeDiscoveryService:
         if self._thread.is_alive():
             self._thread.join(timeout=5.0)
         self._discovery.close()
+
+    def pause(self) -> None:
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=5.0)
+
+    def resume(self) -> None:
+        with self._lifecycle_lock:
+            self._stop.clear()
+            if not self._thread.is_alive():
+                self._thread = self._new_thread()
+                self._thread.start()
 
     def is_alive(self) -> bool:
         return self._thread.is_alive()
