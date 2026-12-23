@@ -33,7 +33,8 @@ from vllm.distributed.lwd.lwd_payload_scrambler import lwd_register_scramble_pee
 from vllm.lwd_logger import lwd_file_logger, lwd_logger
 from vllm.sampling_params import SamplingParams, StructuredOutputsParams
 from vllm.v1.core.kv_cache_utils import BlockHash
-from vllm.v1.engine import EngineCoreRequestType
+from vllm.v1.core.sched.interface import PauseState
+from vllm.v1.engine import EngineCoreOutputs, EngineCoreRequestType
 from vllm.v1.engine.core import DPEngineCoreProc, EngineCoreProc, EngineShutdownState
 from vllm.v1.lwd_control.control_cloud_scheduler.lwd_cloud_ledger import (
     LwdCloudLedger,
@@ -583,6 +584,19 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             }
         )
 
+    def _lwd_add_native_request(self, request: Request, request_wave: int) -> None:
+        super().add_request(request, request_wave)
+        if not isinstance(self, DPEngineCoreProc) or not self.has_coordinator:
+            return
+        if self.engines_running or self.scheduler.pause_state != PauseState.UNPAUSED:
+            return
+        # This release's native ADD only announces stale waves. LWD always
+        # submits wave 0, so the initial wave would otherwise have no producer.
+        self.engines_running = True
+        self.output_queue.put_nowait(
+            (-1, EngineCoreOutputs(start_wave=self.current_wave))
+        )
+
     def add_request(self, request: Request, request_wave: int = 0) -> None:
         nonce = getattr(request, "lwd_prefix_nonce", 0)
         request_id = request.request_id
@@ -604,7 +618,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             # requests before ADD.
             raise RuntimeError(f"[LWD] ADD without a request route: {request_id}")
         if not self._lwd_prefix_enabled:
-            super().add_request(request, request_wave)
+            self._lwd_add_native_request(request, request_wave)
             self._lwd_publish_usage_start(request)
             return
         if not nonce:
@@ -641,7 +655,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             return
         hit_tokens = lwd_truncate_to_edge_start(self.scheduler, request, hit_tokens)
         try:
-            super().add_request(request, request_wave)
+            self._lwd_add_native_request(request, request_wave)
         except Exception:
             reservations.release(request_id)
             self._lwd_send_prefix_ready(
