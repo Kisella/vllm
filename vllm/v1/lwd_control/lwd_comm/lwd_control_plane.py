@@ -176,13 +176,19 @@ class LwdEdgeControlPlaneSpec(LwdControlPlaneSpec):
     connection_ids: tuple[LwdConnectionId, ...] = ()
     cloud_dp_sizes: tuple[int, ...] = ()
     """DP size of each remote cloud, not the total number of connections."""
+    runtime_links: bool = False
+    """The plan membership runtime admits cloud links after startup."""
     session_id: str = ""
     """This edge engine process's generation, wired in by the engine;
     carried in every hello."""
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        if not self.cloud_endpoints and not isinstance(self.instance_id, str):
+        if (
+            not self.cloud_endpoints
+            and not isinstance(self.instance_id, str)
+            and not self.runtime_links
+        ):
             raise ValueError("[LWD] static edge control plane needs a cloud endpoint")
         if not self.connection_ids:
             object.__setattr__(
@@ -1137,6 +1143,21 @@ class LwdCloudControlPlane(LwdControlPlane):
     def stale_peers(self, timeout_s: float) -> tuple[LwdPeer, ...]:
         with self._state_lock:
             return self._handshake.stale_peers(timeout_s)
+
+    def drop_stale_peers(self, timeout_s: float) -> tuple[LwdPeer, ...]:
+        """Drop timed-out sessions so a returning edge registers again.
+
+        A silent TCP path can leave the cloud-side session in place long
+        after the edge removed its local links. If the returning edge reuses
+        the same session and identity, an untouched session would make HELLO
+        a no-op and the engine would never resend scheduling limits.
+        """
+        with self._state_lock:
+            stale = self._handshake.stale_peers(timeout_s)
+            for peer in stale:
+                if self._handshake.drop_peer(peer) is not None:
+                    self._unregister_peer(peer, "peer liveness timed out")
+            return stale
 
     def _create_transport(self) -> LwdControlTransport:
         return LwdCloudTransport(self.endpoint)

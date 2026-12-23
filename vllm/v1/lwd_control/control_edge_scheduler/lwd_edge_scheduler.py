@@ -168,7 +168,9 @@ class LwdEdgeScheduler(LwdBaseScheduler):
             lwd_config.topology.deployment.scene == "edge_share"
             and not lwd_config.topology.dynamic_membership
         )
-        connections = tuple(sorted(c.connection_id for c in lwd_config.connections))
+        connections = tuple(
+            sorted(c.connection_id for c in lwd_config.initial_connections)
+        )
         self._lwd_connections = connections
         # Liveness verdict of the engine's sweep (frozen snapshot,
         # atomically swapped in via lwd_update_silent_routes): a route the
