@@ -163,7 +163,7 @@ class LwdBaseEngineCore(EngineCoreProc):
             dp_rank = vllm_config.parallel_config.data_parallel_index
             connections = tuple(
                 connection
-                for connection in self.lwd_config.connections
+                for connection in self.lwd_config.initial_connections
                 if connection.connection_id.dp_idx == dp_rank
             )
             lwd_observability.configure(
@@ -214,7 +214,10 @@ class LwdBaseEngineCore(EngineCoreProc):
         applies only the connections of its own instance (see the apply
         hooks). Device comm never watches — the HCCL path stays
         untouched."""
-        if self.lwd_config.topology.dynamic_membership:
+        if (
+            self.lwd_config.topology.dynamic_membership
+            or self.lwd_config.topology.is_static_edge_share_plan
+        ):
             return False
         scene = self.lwd_config.topology.deployment.scene
         return self.lwd_config.topology.is_host_comm and (
