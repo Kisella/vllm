@@ -773,6 +773,14 @@ class LwdEdgeControlPlane(LwdControlPlane):
                 poller.unregister(link)
         if handshake is not None and handshake.cloud is not None:
             self._unregister_peer(handshake.cloud, "dynamic connection released")
+        lwd_logger.info(
+            "[LWD][control-plane] %s: pending link removed connection=%s "
+            "link_removed=%s registered=%s",
+            self._label,
+            connection_id,
+            index is not None,
+            handshake is not None and handshake.cloud is not None,
+        )
         if pending.done is not None:
             pending.done.set()
 
