@@ -49,6 +49,7 @@ class _IoConfig:
     traffic_class: int | None = None
     sl: int | None = None
     submit_wait_ready_s: float = 5.0
+    dp_addr: str = ""
 
 
 class _Io:
@@ -219,9 +220,9 @@ def _dynamic_lwd_config(role: str) -> LwdConfig:
     return LwdConfig.from_topology("local.yaml", role, 0, topology)
 
 
-def _dynamic_vllm_config(role: str) -> types.SimpleNamespace:
+def _vllm_config(lwd_config: LwdConfig) -> types.SimpleNamespace:
     return types.SimpleNamespace(
-        lwd_config=_dynamic_lwd_config(role),
+        lwd_config=lwd_config,
         device_config=types.SimpleNamespace(device_type="cpu"),
         model_config=types.SimpleNamespace(
             hf_config={
@@ -233,6 +234,70 @@ def _dynamic_vllm_config(role: str) -> types.SimpleNamespace:
         ),
         scheduler_config=types.SimpleNamespace(max_num_batched_tokens=64),
     )
+
+
+def _dynamic_vllm_config(role: str) -> types.SimpleNamespace:
+    return _vllm_config(_dynamic_lwd_config(role))
+
+
+def _static_plan_lwd_config() -> LwdConfig:
+    topology = LwdTopology.from_dict(
+        {
+            "deployment": {
+                "scene": "edge_share",
+                "edges_num": 2,
+                "clouds_num": 2,
+                "data_plane_comm": "host",
+                "data_plane_host": {
+                    "deployment": "in_process",
+                    "up_buffer_size": 1,
+                    "down_buffer_size": 1,
+                },
+            },
+            "feature_ctrl": {"enable_early_recv": False},
+            "edges": [
+                {"id": 0, "dp": [{"dp_idx": 0, "addr": "10.10.0.31"}]},
+                {"id": 1, "dp": [{"dp_idx": 0, "addr": "10.10.0.32"}]},
+            ],
+            "clouds": [
+                {
+                    "id": 0,
+                    "coordination": {"enabled": True},
+                    "dp": [
+                        {
+                            "dp_idx": 0,
+                            "addr": "10.30.0.23",
+                            "ctrl_port": 18100,
+                            "data_port": 18200,
+                            "coord_port": 18000,
+                        }
+                    ],
+                },
+                {
+                    "id": 1,
+                    "coordination": {"enabled": True},
+                    "dp": [
+                        {
+                            "dp_idx": 0,
+                            "addr": "10.30.0.24",
+                            "ctrl_port": 18100,
+                            "data_port": 18201,
+                            "coord_port": 18001,
+                        }
+                    ],
+                },
+            ],
+            "instance_links": [
+                {"edge": 0, "cloud": 0},
+                {"edge": 1, "cloud": 1},
+            ],
+        }
+    )
+    return LwdConfig.from_topology("plan.yaml", "edge", 0, topology)
+
+
+def _static_plan_vllm_config() -> types.SimpleNamespace:
+    return _vllm_config(_static_plan_lwd_config())
 
 
 def test_dynamic_cloud_without_edges_binds_its_local_shared_listener(
@@ -308,6 +373,48 @@ def test_dynamic_edge_without_clouds_finishes_empty_host_initialization(
 
     assert host._UCX_CHANNELS_INITIALIZED
     assert host._UCX_IOS == {}
+
+
+def test_static_plan_edge_without_clouds_finishes_empty_host_initialization(
+    host: types.SimpleNamespace,
+) -> None:
+    host._my_dp_identity = lambda: (0, 0)
+    host.get_current_vllm_config = lambda: _static_plan_vllm_config()
+    host.lwd_warm_up_host_channels = lambda: pytest.fail(
+        "a static plan edge with no admitted pairs must not warm up"
+    )
+
+    host.lwd_init_host_channels()
+
+    assert host._UCX_CHANNELS_INITIALIZED
+    assert host._UCX_IOS == {}
+    assert host._CACHED_PLAN is not None
+
+
+def test_static_plan_edge_adds_host_links_on_runtime_admission(
+    host: types.SimpleNamespace,
+) -> None:
+    host._my_dp_identity = lambda: (0, 0)
+    config = _static_plan_vllm_config()
+    host.get_current_vllm_config = lambda: config
+    host.lwd_warm_up_host_channels = lambda: pytest.fail(
+        "a static plan edge with no admitted pairs must not warm up"
+    )
+    host.lwd_init_host_channels()
+
+    lwd_config = config.lwd_config
+    assert lwd_config.initial_connections == ()
+    connection = lwd_config.connections[0]
+    assert host.lwd_add_runtime_connection(connection) is True
+
+    assert len(host._UCX_IOS) == 2
+    assert {key[:3] for key in host._UCX_IOS} == {
+        (
+            connection.connection_id.edge_id,
+            connection.connection_id.cloud_id,
+            connection.connection_id.dp_idx,
+        )
+    }
 
 
 def test_named_dynamic_token_does_not_collide_with_static_numeric_identity(
