@@ -457,7 +457,7 @@ class LwdEdgeProbeManager:
                         # signature when the target is a runtime-adopted
                         # cloud whose HTTP endpoint is not answering.
                         lwd_logger.error(
-                            "[LWD] probe target cloud=%d dp=%d entered cooldown "
+                            "[LWD] probe target cloud=%s dp=%d entered cooldown "
                             "after repeated failures (url=%s); it re-enters "
                             "the rotation once a probe succeeds",
                             target.cloud_id,

@@ -1512,6 +1512,12 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             ledger.retire_request(request_id, preserve_prompt=True)
             self.aborts_queue.put_nowait([request_id])
             self.input_queue.put_nowait((EngineCoreRequestType.ABORT, [request_id]))
+        if request_ids:
+            lwd_logger.warning(
+                "[LWD][cloud] retired %d in-flight requests connection=%s",
+                len(request_ids),
+                connection,
+            )
 
     def _lwd_note_arrived(
         self,
