@@ -7,9 +7,9 @@
 ``data_plane_comm: host`` has no global comm domain: the edge and the cloud run
 as separate torch worlds, so link endpoints derive from identity alone --
 ``lwd_config.role``, ``instance_id`` and the per-connection ``LwdDPConnection``
-from ``lwd_config.connections`` (whose ``connection_id`` carries edge/cloud/dp
-and whose DPs carry addr/data_port; topology ranks are absent in host mode, and
-in edge_share the view spans every logical edge of the shared engine). No
+entries from ``lwd_config.initial_connections`` (whose ``connection_id``
+carries edge/cloud/dp and whose DPs carry addr/data_port; topology ranks are
+absent in host mode). Membership-admitted links are added after startup. No
 global ranks, no LwdParallelGroupsSpec, no world collectives.
 
 Link model:
@@ -24,10 +24,10 @@ Link model:
     full-duplex, so which side binds the handshake socket is independent of
     the data direction);
   * endpoint process within an instance: dp_rank == dp_idx and (PCP rank 0, TP rank 0);
-  * warmup: only the edge waits for its links (``wait_ready``, budget
+  * warmup: only the edge waits for its initial links (``wait_ready``, budget
     HS_TIMEOUT_S + 5). The cloud starts before the edges, so it just reports
     the listener bound and adopts edges asynchronously; no cross-world barrier
-    exists to join.
+    exists to join. Membership-admitted links are added after startup.
 
 Block sizing comes from the topology (``deployment.data_plane_host``):
 ``up_buffer_size`` (None = derived per model by ``ucx_block_policy``) and
@@ -488,12 +488,13 @@ def lwd_init_host_channels() -> None:
     instance_id = lwd_config.instance_id
     # The LwdConfig view, not the per-instance topology view: in edge_share
     # the ONE shared edge engine must own every logical edge's connections,
-    # as the scheduler, control plane and queue consumers do. A per-instance
-    # view here would leave the other frontends' connections without IO and
-    # fail their submits with "no host send IO".
-    connections = lwd_config.connections
+    # as the scheduler, control plane and queue consumers do. Use the initial
+    # set so a plan-mode edge starts with no active pairs; its member runtime
+    # adds each link once the cloud is ready.
+    connections = lwd_config.initial_connections
     dynamic = lwd_config.topology.dynamic_membership
-    if not connections and not dynamic:
+    plan_edge = role == "edge" and lwd_config.topology.is_static_edge_share_plan
+    if not connections and not (dynamic or plan_edge):
         raise RuntimeError(
             f"[LWD] no DP connections for role={role} instance={instance_id}"
         )
@@ -607,17 +608,22 @@ def lwd_init_host_channels() -> None:
         lwd_dp_endpoint_rank(),
         sorted(f"e{e}c{c}/{d}/{ch.value}/{op}" for e, c, d, ch, op in _UCX_IOS),
     )
-    if role == "edge" and (connections or not dynamic):
+    if role == "edge" and (connections or not (dynamic or plan_edge)):
         # Only the EDGE waits for its links (old-branch semantics: the
         # cloud starts before edges -- its listener is bound and each edge
         # is adopted asynchronously as it connects; blocking here would
         # deadlock a cloud-first deployment within the warmup timeout).
         lwd_warm_up_host_channels()
-    else:
+    elif role == "cloud":
         lwd_logger.info(
             "[LWD] host cloud listener ready; waiting for %d edge link(s) "
             "asynchronously",
             len(_UCX_IOS),
+        )
+    else:
+        lwd_logger.info(
+            "[LWD] host edge data plane initialized with no active links; "
+            "runtime membership will add them"
         )
     # Linked teardown (peer-restart line, phase 2): the edge engine's
     # liveness verdicts fire this hook. The cloud engine registers it too,
