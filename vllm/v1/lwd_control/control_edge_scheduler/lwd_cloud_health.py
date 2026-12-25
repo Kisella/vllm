@@ -14,6 +14,8 @@ from __future__ import annotations
 import hashlib
 import time
 
+from vllm.lwd_logger import lwd_logger
+
 LwdInstanceId = int | str
 LwdCloudDpId = tuple[LwdInstanceId, int]
 
@@ -152,8 +154,18 @@ class LwdCloudHealthTracker:
         return target
 
     def record_success(self, target: LwdCloudDpId) -> None:
+        failures = self._failures.get(target, 0)
+        was_cooling = target in self._cooldown_until
         self._failures[target] = 0
         self._cooldown_until.pop(target, None)
+        if was_cooling:
+            cloud_id, dp_idx = target
+            lwd_logger.info(
+                "[LWD] probe target recovered cloud=%s dp=%d previous_failures=%d",
+                cloud_id,
+                dp_idx,
+                failures,
+            )
 
     def record_failure(
         self,
